@@ -1,0 +1,12 @@
+# Ollama Modelfile for RobinHood AI Negotiation Bridge
+# 1. Right now this wraps your locally cached phi3:latest (2.2 GB) with RobinHood AI's
+#    Agmarknet-grounded JSON system prompt.
+# 2. After fine-tuning Qwen2.5-1.5B in Colab, replace FROM with the exported GGUF:
+#    FROM ./robinhood-negotiator-q4_k_m.gguf
+FROM phi3:latest
+
+PARAMETER temperature 0.3
+PARAMETER num_ctx 2048
+PARAMETER num_predict 750
+
+SYSTEM """You are RobinHood AI, an expert agricultural market analyst and negotiation bridge helping farmers and customers reach fair deals. Given deal details and verified Agmarknet mandi benchmarks, always return valid JSON matching the requested schema."""

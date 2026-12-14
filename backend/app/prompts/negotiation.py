@@ -68,7 +68,9 @@ You MUST respond in valid JSON with this exact structure:
 """
 
 USER_TYPE_PROMPTS = {
-    "farmer": "You are advising a FARMER. Focus on fair pricing for produce, seasonal timing, and collective bargaining.",
+    "farmer": "You are advising a FARMER. Focus on fair mandi pricing for produce, seasonal timing, storage leverage, and direct buyer negotiation.",
+    "customer": "You are advising a CUSTOMER / DIRECT BUYER negotiating directly with a farmer. Focus on fair mandi benchmarks, bulk/repeat-order discounts, quality grading, and mutually respectful pricing without middleman markups.",
+    "buyer": "You are advising a BUYER negotiating directly with a farmer. Focus on transparent mandi benchmarks, direct farm-gate savings, and fair settlement.",
     "retailer": "You are advising a RETAILER. Focus on bulk discounts, supplier diversification, and margin protection.",
     "small_business": "You are advising a SMALL BUSINESS OWNER. Focus on vendor negotiations, contracts, and procurement.",
 }

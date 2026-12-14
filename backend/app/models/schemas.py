@@ -81,6 +81,40 @@ class NegotiateResponse(BaseModel):
     confidence: str = Field("medium")
 
 
+class CropAnalysisRequest(BaseModel):
+    """Structured crop price and farmer-customer bridge request."""
+    commodity: str = Field(..., description="Crop or commodity name (English or Hindi)")
+    state: str = Field("", description="Indian state name")
+    district: str = Field("", description="Optional district name")
+    offered_price: float | None = Field(None, description="Current buyer/customer offer price")
+    unit: str = Field("", description="'per kg', 'per quintal', or 'per ton' (auto-detected if empty)")
+    urgency: str = Field("medium", description="'low', 'medium', or 'high'")
+    month: int | None = Field(None, description="Month 1-12 for seasonal pricing")
+
+
+class CropAnalysisResponse(BaseModel):
+    """Deterministic Agmarknet ML crop analysis response."""
+    commodity: str
+    state: str
+    district: str = ""
+    unit: str
+    market_price: float
+    fair_low: float
+    fair_high: float
+    suggested_price: float
+    offered_price: float | None = None
+    difference_pct: float | None = None
+    improvement_pct: float | None = None
+    trend: str
+    trend_pct: float
+    urgency: str
+    sample_count: int
+    ml_pred_quintal: float | None = None
+    modal_quintal: float
+
+
 class HealthResponse(BaseModel):
     """Health check response."""
     status: str = "ok"
+    market_model_ready: bool = False
+    llm_provider: str = "auto"

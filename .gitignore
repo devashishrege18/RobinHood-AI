@@ -7,6 +7,10 @@ venv/
 .venv/
 *.egg-info/
 
+# ─── ML Raw & Intermediate Datasets (keep trained 0.59 MB artifact, ignore downloads) ───
+backend/ml/data/
+!backend/app/artifacts/*.joblib
+
 # ─── Environment ───
 .env
 .env.local
