@@ -9,6 +9,7 @@ venv/
 
 # ─── ML Raw & Intermediate Datasets (keep trained 0.59 MB artifact, ignore downloads) ───
 backend/ml/data/
+*.gguf
 !backend/app/artifacts/*.joblib
 
 # ─── Environment ───
