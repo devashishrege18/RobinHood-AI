@@ -18,6 +18,7 @@ from typing import Any
 
 from app.models.schemas import AnalyzeResponse, NegotiateResponse
 from app.services.market_price_service import (
+    _replace_spoken_numbers,
     build_negotiation_scripts,
     compute_potential_improvement,
     market_price_service,
@@ -36,13 +37,16 @@ _BANNED_FILLER_PATTERNS = (
 
 
 def _normalize_text(text: str) -> str:
-    return text.translate(_DEVANAGARI_DIGITS).lower()
+    cleaned = re.sub(r"[*_`#\"]+", " ", text.translate(_DEVANAGARI_DIGITS).lower())
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    return _replace_spoken_numbers(cleaned)
 
 
 def validate_price_hierarchy(ml_analysis: dict[str, Any]) -> list[str]:
-    """Verify monotonic price ordering, floor rules, MSP separation, and improvement math."""
+    """Verify undistorted market fair range, monotonic negotiation policy levels, MSP rules, and improvement math."""
     errors: list[str] = []
     role = ml_analysis.get("role", "seller")
+    market = float(ml_analysis["market_price"])
     floor = float(ml_analysis["negotiation_floor"])
     fair_lo = float(ml_analysis["fair_low"])
     bridge = float(ml_analysis["bridge_price"])
@@ -52,21 +56,23 @@ def validate_price_hierarchy(ml_analysis: dict[str, Any]) -> list[str]:
     offered = ml_analysis.get("offered_price")
     imp = ml_analysis.get("potential_improvement")
 
+    if not (fair_lo - 1e-6 <= market <= fair_hi + 1e-6):
+        errors.append(f"market band distorted: low={fair_lo}, market={market}, high={fair_hi}")
+
     if role == "seller":
         if counter + 1e-6 < floor:
             errors.append(f"seller counter_offer ({counter}) < negotiation_floor ({floor})")
         if target + 1e-6 < floor:
             errors.append(f"seller settlement_target ({target}) < negotiation_floor ({floor})")
-        if not (floor - 1e-6 <= fair_lo <= bridge + 1e-6 <= target + 1e-6 <= counter + 1e-6 <= fair_hi + 1e-6):
+        if not (floor - 1e-6 <= bridge + 1e-6 <= target + 1e-6 <= counter + 1e-6):
             errors.append(
-                f"non-monotonic seller hierarchy: floor={floor}, low={fair_lo}, bridge={bridge}, "
-                f"target={target}, counter={counter}, high={fair_hi}"
+                f"non-monotonic seller policy hierarchy: floor={floor}, bridge={bridge}, "
+                f"target={target}, counter={counter}"
             )
     else:
-        if not (fair_lo - 1e-6 <= counter <= target + 1e-6 <= bridge + 1e-6 <= fair_hi + 1e-6):
+        if not (counter - 1e-6 <= target + 1e-6 <= bridge + 1e-6):
             errors.append(
-                f"non-monotonic buyer hierarchy: low={fair_lo}, counter={counter}, target={target}, "
-                f"bridge={bridge}, high={fair_hi}"
+                f"non-monotonic buyer policy hierarchy: counter={counter}, target={target}, bridge={bridge}"
             )
 
     if not ml_analysis.get("msp_eligible") and ml_analysis.get("msp_reference") is not None:
@@ -116,13 +122,15 @@ def _allowed_price_set(ml_analysis: dict[str, Any]) -> list[float]:
 
 
 def _extract_price_mentions(low_norm: str) -> list[float]:
-    """Extract formatted and bare numerical price mentions across English, Hindi, and Hinglish."""
+    """Extract formatted, JSON-embedded, range-embedded, and bare prices across EN/HI/HG."""
+    num = r"([0-9][0-9,]*(?:\.[0-9]+)?)"
     patterns = (
-        r"(?:rs\.?|inr|₹|रु\.?)\s*([0-9][0-9,]*(?:\.[0-9]+)?)",
-        r"\b([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?:rs\.?|rupees|rupaye|रुपये|रुपए|रु\.?|inr|₹)",
-        r"\b([0-9],[0-9]{3}(?:\.[0-9]+)?)\b",
-        r"\b([0-9]{3,6}(?:\.[0-9]+)?)\s*(?:/\s*(?:kg|qtl|quintal|ton|tonne|क्विंटल|किलो|टन)|(?:mein|me|par|pe|tak|में|पर|तक)\s+(?:final|settle|pakka|bikri|bech|karein|karen|de|फाइनल|पक्का|तय|सौदा|भाव))",
-        r"(?:counter|offer|settle(?:ment)?|target|bridge|msp|floor|modal|benchmark|bhav|daam|rate|भाव|दाम|मांग|ऑफर)\s*(?:at|of|is|near|around|:|=)?\s*(?:rs\.?|inr|₹|रु\.?)?\s*([0-9]{3,6}(?:\.[0-9]+)?)\b",
+        rf"(?:rs\.?|inr|₹|रु\.?)\s*{num}",
+        rf"(?<![0-9.,]){num}\s*(?:rs\.?|rupees|rupaye|रुपये|रुपए|रु\.?|inr|₹)",
+        r"(?<![0-9.,])([0-9],[0-9]{3}(?:\.[0-9]+)?)\b",
+        rf"(?<![0-9.,]){num}\s*(?:/\s*(?:kg|qtl|quintal|ton|tonne|unit|क्विंटल|किलो|टन)|\bper\s+(?:kg|qtl|quintal|ton|tonne|unit)\b|(?:mein|me|par|pe|tak|में|पर|तक)\s+(?:final|settle|pakka|bikri|bech|karein|karen|de|फाइनल|पक्का|तय|सौदा|भाव))",
+        rf"(?:counter|offer|accept|ask|sell|between|from|and|to|settle(?:ment)?|target|bridge|msp|floor|modal|benchmark|price|bhav|daam|rate|भाव|दाम|मांग|ऑफर)\s*(?:with|at|of|is|near|around|:|=)?\s*(?:rs\.?|inr|₹|रु\.?)?\s*(?<![0-9.,]){num}\b",
+        rf"(?<![0-9.,]){num}\s*(?:-|to|and)\s*[0-9][0-9,]*(?:\.[0-9]+)?\b",
     )
     found: list[float] = []
     for pat in patterns:
@@ -130,7 +138,8 @@ def _extract_price_mentions(low_norm: str) -> list[float]:
             raw = (m.group(1) or "").replace(",", "")
             try:
                 val = float(raw)
-                if math.isfinite(val) and val > 0:
+                # Ignore bare years 2020-2035 unless currency-prefixed
+                if math.isfinite(val) and val > 0 and not (2020 <= val <= 2035 and "rs" not in m.group(0) and "₹" not in m.group(0) and "रु" not in m.group(0)):
                     found.append(val)
             except ValueError:
                 pass
@@ -220,12 +229,12 @@ def has_contradiction(
     if ml_analysis.get("procurement_status") != "verified_active":
         claims_guarantee = bool(
             re.search(
-                r"\b(msp\s+(?:is\s+)?guaranteed|guaranteed\s+msp|guaranteed\s+(?:govt|government)?\s*floor|protected\s+above\s+(?:the\s+)?(?:govt|government)?\s*msp)\b",
+                r"\b(msp\s+(?:is\s+)?(?:guaranteed|assured)|(?:guaranteed|assured)\s+(?:minimum|msp|(?:govt|government)?\s*floor)|protected\s+above\s+(?:the\s+)?(?:govt|government)?\s*msp|private\s+(?:traders|buyers)\s+must\s+pay\s+msp)\b",
                 low,
             )
         )
         has_conditional = bool(
-            re.search(r"\b(reference|unverified|subject to|if\s+(?:local|active|eligible)|check\s+(?:nearby|whether))\b", low)
+            re.search(r"\b(reference|unverified|not guaranteed|subject to|if\s+(?:local|active|eligible)|check\s+(?:nearby|whether))\b", low)
         )
         if claims_guarantee and not has_conditional:
             return True

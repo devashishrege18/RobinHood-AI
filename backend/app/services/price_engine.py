@@ -187,11 +187,13 @@ class RuntimePriceEngine:
         lo, hi = anchor * np.exp(-hw), anchor * np.exp(hw)
         level, mode = PLAN[si][0], PLAN[si][1]
         trend = "rising" if trend_pct >= 5.0 else ("falling" if trend_pct <= -5.0 else "stable")
-        conf = (
-            "high" if tier == "mandi" and age <= 2
-            else "medium" if (tier in ("mandi", "district") and age <= 7)
-            else "low"
-        )
+        # Calibrate confidence by tier, recency, sample depth, and 80% interval half-width
+        if tier not in ("mandi", "district") or age > 7 or n < 1 or hw >= 0.40 or not sta:
+            conf = "low"
+        elif tier == "mandi" and age <= 2 and n >= 3 and hw <= 0.25:
+            conf = "high"
+        else:
+            conf = "medium"
         return {
             "ok": True,
             "commodity": com,

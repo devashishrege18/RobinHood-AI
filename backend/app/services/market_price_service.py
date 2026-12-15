@@ -46,6 +46,22 @@ STATE_ALIASES: dict[str, str] = {
     "jk": "Jammu and Kashmir",
     "j&k": "Jammu and Kashmir",
     "delhi": "NCT of Delhi",
+    "bihar": "Bihar",
+    "rajasthan": "Rajasthan",
+    "punjab": "Punjab",
+    "haryana": "Haryana",
+    "gujarat": "Gujarat",
+    "karnataka": "Karnataka",
+    "मध्य प्रदेश": "Madhya Pradesh",
+    "महाराष्ट्र": "Maharashtra",
+    "उत्तर प्रदेश": "Uttar Pradesh",
+    "आंध्र प्रदेश": "Andhra Pradesh",
+    "राजस्थान": "Rajasthan",
+    "पंजाब": "Punjab",
+    "हरियाणा": "Haryana",
+    "बिहार": "Bihar",
+    "गुजरात": "Gujarat",
+    "कर्नाटक": "Karnataka",
     "orissa": "Odisha",
 }
 
@@ -150,7 +166,69 @@ CROP_ALIASES: dict[str, str] = {
     "nimbu": "Lemon",
     "coriander": "Coriander (Leaves)",
     "dhaniya": "Coriander (Leaves)",
+    "गेहूँ": "Wheat",
+    "गेहूं": "Wheat",
+    "धान": "Paddy (Common)",
+    "चावल": "Rice",
+    "प्याज": "Onion",
+    "प्याज़": "Onion",
+    "टमाटर": "Tomato",
+    "आलू": "Potato",
+    "सरसों": "Mustard",
+    "चना": "Bengal Gram (Gram)(Whole)",
+    "अरहर": "Arhar (Tur/Red Gram)(Whole)",
+    "तूर": "Arhar (Tur/Red Gram)(Whole)",
+    "मूंग": "Green Gram (Moong)(Whole)",
+    "उड़द": "Black Gram (Urd Beans)(Whole)",
+    "मूंगफली": "Groundnut",
+    "मक्का": "Maize",
+    "कपास": "Cotton",
+    "सोयाबीन": "Soyabean",
+    "बाजरा": "Bajra (Pearl Millet/Cumbu)",
+    "ज्वार": "Jowar (Sorghum)",
 }
+
+_DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+
+_NUMBER_WORD_PAIRS: tuple[tuple[str, float], ...] = (
+    ("twenty five hundred", 2500.0),
+    ("twenty four hundred", 2400.0),
+    ("twenty three hundred", 2300.0),
+    ("twenty two hundred", 2200.0),
+    ("twenty one hundred", 2100.0),
+    ("two thousand six hundred", 2600.0),
+    ("two thousand five hundred", 2500.0),
+    ("two thousand four hundred", 2400.0),
+    ("two thousand three hundred", 2300.0),
+    ("two thousand two hundred", 2200.0),
+    ("two thousand one hundred", 2100.0),
+    ("two thousand", 2000.0),
+    ("eighteen hundred", 1800.0),
+    ("nineteen hundred", 1900.0),
+    ("पच्चीस सौ", 2500.0),
+    ("चौबीस सौ", 2400.0),
+    ("तेईस सौ", 2300.0),
+    ("बाईस सौ", 2200.0),
+    ("इक्कीस सौ", 2100.0),
+    ("अठारह सौ", 1800.0),
+    ("दो हजार पांच सौ", 2500.0),
+    ("दो हजार दो सौ", 2200.0),
+    ("दो हजार", 2000.0),
+)
+
+
+def _replace_spoken_numbers(text: str) -> str:
+    out = text
+    for phrase, num in _NUMBER_WORD_PAIRS:
+        out = out.replace(phrase, str(int(num)))
+    return out
+
+
+def _match_alias_in_text(alias: str, text_low: str) -> bool:
+    """Word-boundary match that safely handles Unicode Devanagari vowel matras."""
+    if alias.isascii():
+        return bool(re.search(rf"\b{re.escape(alias)}\b", text_low))
+    return bool(re.search(rf"(?:^|[\s,.;:!?()\[\]/\"'₹-]){re.escape(alias)}(?=$|[\s,.;:!?()\[\]/\"'₹-])", text_low))
 
 # Official Government of India CACP MSP (INR per quintal) ONLY for eligible notified raw crops.
 # Milled Rice, Basmati export varieties, and perishable horticulture crops are intentionally excluded.
@@ -169,8 +247,29 @@ CROP_MSP_ELIGIBILITY: dict[str, dict[str, Any]] = {
         "agencies": "FCI / state civil supplies",
         "quality_req": "FAQ grade, <=17% moisture",
     },
+    "Paddy (Dhan)(Common)": {
+        "msp_quintal": 2441.0,
+        "season": "Kharif",
+        "procurement_months": {10, 11, 12, 1, 2},
+        "agencies": "FCI / state civil supplies",
+        "quality_req": "FAQ grade, <=17% moisture",
+    },
     "Maize": {
         "msp_quintal": 2410.0,
+        "season": "Kharif",
+        "procurement_months": {10, 11, 12, 1},
+        "agencies": "NAFED / state agencies",
+        "quality_req": "FAQ grade, <=14% moisture",
+    },
+    "Jowar (Sorghum)": {
+        "msp_quintal": 4023.0,
+        "season": "Kharif",
+        "procurement_months": {10, 11, 12, 1},
+        "agencies": "NAFED / state agencies",
+        "quality_req": "FAQ grade, <=14% moisture",
+    },
+    "Bajra (Pearl Millet/Cumbu)": {
+        "msp_quintal": 2900.0,
         "season": "Kharif",
         "procurement_months": {10, 11, 12, 1},
         "agencies": "NAFED / state agencies",
@@ -182,6 +281,41 @@ CROP_MSP_ELIGIBILITY: dict[str, dict[str, Any]] = {
         "procurement_months": {12, 1, 2, 3},
         "agencies": "NAFED / NCCF (PSS)",
         "quality_req": "FAQ grade, <=12% moisture",
+    },
+    "Red Gram": {
+        "msp_quintal": 8450.0,
+        "season": "Kharif",
+        "procurement_months": {12, 1, 2, 3},
+        "agencies": "NAFED / NCCF (PSS)",
+        "quality_req": "FAQ grade, <=12% moisture",
+    },
+    "Green Gram (Moong)(Whole)": {
+        "msp_quintal": 8780.0,
+        "season": "Kharif",
+        "procurement_months": {10, 11, 12},
+        "agencies": "NAFED / NCCF (PSS)",
+        "quality_req": "FAQ grade, <=12% moisture",
+    },
+    "Black Gram (Urd Beans)(Whole)": {
+        "msp_quintal": 8200.0,
+        "season": "Kharif",
+        "procurement_months": {10, 11, 12, 1},
+        "agencies": "NAFED / NCCF (PSS)",
+        "quality_req": "FAQ grade, <=12% moisture",
+    },
+    "Groundnut": {
+        "msp_quintal": 7517.0,
+        "season": "Kharif",
+        "procurement_months": {10, 11, 12, 1},
+        "agencies": "NAFED / state agencies (PSS)",
+        "quality_req": "FAQ pods, <=8% moisture",
+    },
+    "Groundnut pods (raw)": {
+        "msp_quintal": 7517.0,
+        "season": "Kharif",
+        "procurement_months": {10, 11, 12, 1},
+        "agencies": "NAFED / state agencies (PSS)",
+        "quality_req": "FAQ pods, <=8% moisture",
     },
     "Soyabean": {
         "msp_quintal": 5708.0,
@@ -389,17 +523,17 @@ class MarketPriceService:
         """Extract commodity, state, district, offered price, unit, quantity, payment days, procurement & quality signals."""
         if not text:
             return {}
-        low = text.lower()
+        low = _replace_spoken_numbers(text.translate(_DEVANAGARI_DIGITS).lower())
 
         commodity = None
         for alias, canonical in self._sorted_aliases:
-            if re.search(rf"\b{re.escape(alias)}\b", low):
+            if _match_alias_in_text(alias, low):
                 commodity = canonical
                 break
 
         state = None
         for s_alias, canonical_state in self._sorted_states:
-            if re.search(rf"\b{re.escape(s_alias)}\b", low):
+            if _match_alias_in_text(s_alias, low):
                 state = canonical_state
                 break
 
@@ -419,19 +553,19 @@ class MarketPriceService:
                         break
 
         unit = None
-        if re.search(r"(/|\bper\b)\s*(kg|kilo|kilogram)\b", low):
+        if re.search(r"(/|\bper\b|प्रति)\s*(kg|kilo|kilogram|kilograms|किलो|किलोग्राम)", low):
             unit = "per kg"
-        elif re.search(r"(/|\bper\b)\s*(quintal|qtl|kwintal)\b", low):
+        elif re.search(r"(/|\bper\b|प्रति)\s*(quintal|quintals|qtl|qtls|kwintal|क्विंटल)", low):
             unit = "per quintal"
-        elif re.search(r"(/|\bper\b)\s*(ton|tonne|mt)\b", low):
+        elif re.search(r"(/|\bper\b|प्रति)\s*(ton|tons|tonne|tonnes|mt|टन)", low):
             unit = "per ton"
 
-        # Unit-safe price extraction: reject quantities (quintals, kg, bags) & durations (days).
+        # Unit-safe price extraction: support Devanagari rupees & reject quantities/durations.
         offered_price = None
         price_patterns = [
-            rf"(?:rs\.?|inr|₹)\s*([0-9][0-9,]*(?:\.[0-9]+)?)\b{_NON_PRICE_UNIT_FOLLOW}",
-            rf"\b([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?:rs\.?|rupees|rupaye|inr|₹|/\s*(?:kg|qtl|quintal|ton|tonne))\b",
-            rf"(?:offer(?:ed|ing)?|bid|asking|quote(?:d)?|price|rate|bhav|daam)\s*(?:of|is|at|@|:)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\b{_NON_PRICE_UNIT_FOLLOW}",
+            rf"(?:rs\.?|inr|₹|रु\.?)\s*([0-9][0-9,]*(?:\.[0-9]+)?)\b{_NON_PRICE_UNIT_FOLLOW}",
+            rf"\b([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?:rs\.?|rupees|rupaye|रुपये|रुपए|रु\.?|inr|₹|/\s*(?:kg|qtl|quintal|ton|tonne|क्विंटल|किलो|टन))",
+            rf"(?:offer(?:ed|ing)?|bid|asking|quote(?:d)?|price|rate|bhav|daam|भाव|दाम|दर)\s*(?:of|is|at|@|:)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\b{_NON_PRICE_UNIT_FOLLOW}",
         ]
         for pat in price_patterns:
             m = re.search(pat, low)
@@ -445,7 +579,7 @@ class MarketPriceService:
                     pass
 
         quantity = ""
-        qm = re.search(r"(\d+(?:\.\d+)?)\s*(kg|kilo|quintal|qtl|ton|tonne|bags?)\b", low)
+        qm = re.search(r"(\d+(?:\.\d+)?)\s*(kgs?|kilos?|kilograms?|quintals?|qtls?|tons?|tonnes?|bags?|क्विंटल|किलो|टन)", low)
         if qm:
             quantity = f"{qm.group(1)} {qm.group(2)}"
 
@@ -619,7 +753,14 @@ class MarketPriceService:
             hw = max(0.05, math.log(max(range_hi_q, modal_quintal) / max(q["fair_price"], 1.0)))
             range_lo_q = modal_quintal * math.exp(-hw)
             range_hi_q = modal_quintal * math.exp(hw)
-            confidence = "high" if live.get("tier") in ("mandi", "district") else "medium"
+            live_tier = live.get("tier")
+            spread_ratio = ((p75_quintal - p25_quintal) / modal_quintal) if modal_quintal > 0 else 1.0
+            if live_tier in ("state", "national") or sample_count < 2 or hw >= 0.40 or spread_ratio > 0.50:
+                confidence = "low"
+            elif live_tier == "mandi" and sample_count >= 3 and hw <= 0.25 and spread_ratio <= 0.30:
+                confidence = "high"
+            else:
+                confidence = "medium"
             source_tag = f"data.gov.in live ({live['tier']}, {live['arrival_date'] or 'latest'})"
 
         trend = q["trend"]
@@ -699,6 +840,10 @@ class MarketPriceService:
         else:
             raw_bridge = market_unit_price
 
+        # Pure market-derived fair band (NEVER distorted by MSP or policy floor)
+        market_fair_low = min(market_unit_price, band_lo_unit)
+        market_fair_high = max(market_unit_price, band_hi_unit)
+
         if norm_role == "seller":
             bridge_price = max(raw_bridge, negotiation_floor)
             credit_premium = 0.02 if (payment_days is not None and payment_days >= 15) else 0.0
@@ -712,39 +857,31 @@ class MarketPriceService:
             if valid_offer is not None and valid_offer >= opening_counter:
                 opening_counter = valid_offer
 
-            fair_low = max(negotiation_floor, min(bridge_price, p25_unit if p25_unit >= negotiation_floor else negotiation_floor))
-            fair_high = max(opening_counter, min(band_hi_unit, opening_counter * 1.05))
-            # Strict invariant: negotiation_floor <= fair_low <= bridge_price <= settlement_target <= opening_counter <= fair_high
-            fair_low = min(fair_low, bridge_price)
+            # Strict negotiation policy monotonicity: negotiation_floor <= bridge_price <= settlement_target <= opening_counter
             settlement_target = max(bridge_price, min(settlement_target, opening_counter))
             opening_counter = max(settlement_target, opening_counter)
-            fair_high = max(opening_counter, fair_high)
         else:
             bridge_price = raw_bridge
             settlement_target = min(bridge_price, market_unit_price * 0.99 if urgency != "high" else bridge_price)
             opening_counter = max(band_lo_unit, min(settlement_target * 0.96, p25_unit if p25_unit > 0 else settlement_target * 0.96))
             if valid_offer is not None and valid_offer <= opening_counter:
                 opening_counter = valid_offer
-            fair_low = min(opening_counter, band_lo_unit)
-            fair_high = max(bridge_price, band_hi_unit)
 
         market_r = round(market_unit_price, 2)
         p25_r = round(p25_unit, 2)
         p75_r = round(p75_unit, 2)
         floor_r = round(negotiation_floor, 2)
-        fair_low_r = round(fair_low, 2)
+        fair_low_r = min(market_r, round(market_fair_low, 2))
+        fair_high_r = max(market_r, round(market_fair_high, 2))
         bridge_r = round(bridge_price, 2)
         target_r = round(settlement_target, 2)
         counter_r = round(opening_counter, 2)
-        fair_high_r = round(fair_high, 2)
 
         if norm_role == "seller":
-            # Enforce exact rounded monotonicity after 2-decimal rounding
-            fair_low_r = max(floor_r, min(fair_low_r, bridge_r))
             bridge_r = max(floor_r, bridge_r)
             target_r = max(bridge_r, target_r)
             counter_r = max(target_r, counter_r)
-            fair_high_r = max(counter_r, fair_high_r)
+        market_below_floor = bool(norm_role == "seller" and floor_r > fair_high_r)
 
         diff_pct = None
         improvement_pct = None
@@ -771,6 +908,7 @@ class MarketPriceService:
             "procurement_note": msp_info["procurement_note"],
             "negotiation_floor": floor_r,
             "floor_type": floor_type,
+            "market_below_floor": market_below_floor,
             "below_msp": below_msp,
             "fair_low": fair_low_r,
             "fair_high": fair_high_r,
@@ -822,7 +960,7 @@ class MarketPriceService:
             if alias == low:
                 return canonical
         for alias, canonical in self._sorted_aliases:
-            if alias in low or low in alias:
+            if _match_alias_in_text(alias, low):
                 return canonical
         return self.engine._resolve("Commodity", name)
 
@@ -831,7 +969,7 @@ class MarketPriceService:
             return None
         low = name.strip().lower()
         for s_alias, canonical in self._sorted_states:
-            if s_alias == low or s_alias in low:
+            if s_alias == low or _match_alias_in_text(s_alias, low):
                 return canonical
         return self.engine._resolve("State", name)
 
@@ -879,7 +1017,7 @@ class MarketPriceService:
                 f"({analysis['difference_pct']:+.2f}% vs mandi modal)"
             )
             if analysis["potential_improvement"] is not None:
-                lines.append(f"- Potential Improvement vs Offer: +{analysis['potential_improvement']:.2f}%")
+                lines.append(f"- Estimated Potential Upside vs Offer (not guaranteed): +{analysis['potential_improvement']:.2f}%")
         else:
             lines.append("- Buyer Offered Price: Not provided (do NOT fabricate an improvement percentage)")
         if analysis.get("payment_days"):
@@ -974,6 +1112,18 @@ class MarketPriceService:
                     clause_ref="Market Trend",
                 )
             )
+        if analysis.get("market_below_floor"):
+            risks.append(
+                RiskItem(
+                    title="Mandi Market Band Below Active Floor",
+                    severity="medium",
+                    description=(
+                        f"The {loc} mandi band (Rs {analysis['fair_low']:,.2f} - Rs {analysis['fair_high']:,.2f} {unit}) trades "
+                        f"entirely below your active floor policy (Rs {analysis['negotiation_floor']:,.2f} {unit}). Private buyers may not clear above the mandi band."
+                    ),
+                    clause_ref="Floor vs Market",
+                )
+            )
         if not risks:
             risks.append(
                 RiskItem(
@@ -1004,7 +1154,7 @@ class MarketPriceService:
             reasoning.append(analysis["procurement_note"])
 
         points = [
-            f"Open with Rs {analysis['counter_offer']:,.2f} {unit} and aim to settle near Rs {analysis['settlement_target']:,.2f} {unit} (fair range Rs {analysis['fair_low']:,.2f} - Rs {analysis['fair_high']:,.2f} {unit}).",
+            f"Open with Rs {analysis['counter_offer']:,.2f} {unit} and aim to settle near Rs {analysis['settlement_target']:,.2f} {unit} (observed mandi band: Rs {analysis['fair_low']:,.2f} - Rs {analysis['fair_high']:,.2f} {unit}).",
             "Verify lot moisture/FAQ grade, clean grading, and digital weighment first so quality deductions cannot cut your net realization.",
             "Tie payment terms directly to price: require immediate UPI/RTGS at pickup for the settlement target, or add a credit premium for delayed payment.",
         ]
@@ -1017,8 +1167,8 @@ class MarketPriceService:
             f"For {analysis['commodity']} in {loc}, the {analysis['source_tag']} actual mandi benchmark is Rs {analysis['market_price']:,.2f} {unit} "
             f"({analysis['trend']} trend, {analysis['trend_pct']:+.1f}%). "
             f"Open your counter-offer at Rs {analysis['counter_offer']:,.2f} {unit} targeting a settlement around "
-            f"Rs {analysis['settlement_target']:,.2f} {unit} within the fair range of Rs {analysis['fair_low']:,.2f} - Rs {analysis['fair_high']:,.2f} {unit} "
-            f"(bridge: Rs {analysis['bridge_price']:,.2f} {unit}; {floor_label}: Rs {analysis['negotiation_floor']:,.2f} {unit})."
+            f"Rs {analysis['settlement_target']:,.2f} {unit} (observed mandi band: Rs {analysis['fair_low']:,.2f} - Rs {analysis['fair_high']:,.2f} {unit}; "
+            f"bridge: Rs {analysis['bridge_price']:,.2f} {unit}; {floor_label}: Rs {analysis['negotiation_floor']:,.2f} {unit})."
         )
         if analysis.get("msp_reference") is not None:
             if proc_verified:

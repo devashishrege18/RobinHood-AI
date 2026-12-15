@@ -288,7 +288,54 @@ class TestNegotiationConsistency(unittest.TestCase):
         self.assertEqual(strict["floor_type"], "configured_seller_policy_msp")
         self.assertEqual(strict["procurement_status"], "seasonal_unverified")
         self.assertGreaterEqual(strict["counter_offer"], 2585.0)
+        self.assertTrue(strict["market_below_floor"])
+        # Market band stays undistorted below MSP instead of getting silently shifted
+        self.assertLessEqual(strict["fair_low"], strict["market_price"])
+        self.assertLess(strict["fair_high"], strict["msp_reference"])
         self.assertEqual(validate_price_hierarchy(strict), [])
+
+    def test_adversarial_multilingual_units_confidence_and_bypasses(self) -> None:
+        # 1. Devanagari input + Devanagari digits + Hindi unit
+        dev = market_price_service.extract_entities("गेहूँ २१५० रुपये प्रति क्विंटल मध्य प्रदेश")
+        self.assertEqual(dev["commodity"], "Wheat")
+        self.assertEqual(dev["state"], "Madhya Pradesh")
+        self.assertEqual(dev["offered_price"], 2150.0)
+        self.assertEqual(dev["unit"], "per quintal")
+
+        # 2. Spoken English & Hindi number words
+        spoken = market_price_service.extract_entities("selling 50 quintals of gehu at twenty two hundred rupees")
+        self.assertEqual(spoken["offered_price"], 2200.0)
+        self.assertEqual(spoken["quantity"], "50 quintals")
+
+        # 3. Equivalent offers across kg / quintal / ton produce consistent diff% and upside%
+        res_kg = market_price_service.predict_fair_price("Wheat", state="Madhya Pradesh", district="Narsinghpur", offered_price=22.0, unit="per kg")
+        res_qtl = market_price_service.predict_fair_price("Wheat", state="Madhya Pradesh", district="Narsinghpur", offered_price=2200.0, unit="per quintal")
+        res_ton = market_price_service.predict_fair_price("Wheat", state="Madhya Pradesh", district="Narsinghpur", offered_price=22000.0, unit="per ton")
+        self.assertAlmostEqual(res_qtl["difference_pct"], res_ton["difference_pct"], places=1)
+        self.assertAlmostEqual(res_kg["potential_improvement"], res_qtl["potential_improvement"], places=1)
+
+        # 4. All-India / wide-interval / low-sample confidence never stays "high"
+        apple_all_india = market_price_service.predict_fair_price("Apple", state=None)
+        self.assertEqual(apple_all_india["state"], "All India")
+        self.assertEqual(apple_all_india["confidence"], "low")
+
+        # 5. Unsupported crop returns 404 while non-MSP crop returns 200 with msp_eligible=False
+        r_unsupported = self.client.post("/api/crop-analysis", json={"commodity": "ZetaUnicornCrop", "state": "Maharashtra"})
+        self.assertEqual(r_unsupported.status_code, 404)
+        r_non_msp = self.client.post("/api/crop-analysis", json={"commodity": "Tomato", "state": "Maharashtra"})
+        self.assertEqual(r_non_msp.status_code, 200)
+        self.assertFalse(r_non_msp.json()["msp_eligible"])
+
+        # 6. Adversarial LLM markdown / JSON / range / guarantee bypasses blocked
+        w = market_price_service.predict_fair_price("Wheat", state="Madhya Pradesh", district="Narsinghpur", month=4)
+        ks, kd = market_price_service.get_known_locations()
+        for bypass in (
+            "You should sell between 1800 and 1950 based on quality.",
+            "**Guaranteed minimum Rs 2,585** even from private traders.",
+            '{"price": 1800, "note": "1800 per unit"}',
+            "Counter with `1800` or accept **1900**!",
+        ):
+            self.assertTrue(has_contradiction(bypass, w, "Selling Wheat in Narsinghpur Madhya Pradesh", ks, kd), bypass)
 
 
 if __name__ == "__main__":

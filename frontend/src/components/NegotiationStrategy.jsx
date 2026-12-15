@@ -26,7 +26,7 @@ export default function NegotiationStrategy({ result }) {
             <span className="badge-low">Fair &amp; Reasonable</span>
             {result.improvement_pct && (
               <span className="text-robin-600 font-bold">
-                {result.improvement_pct} improvement
+                {result.improvement_pct} est. upside vs offer
               </span>
             )}
           </div>
@@ -92,7 +92,7 @@ function downloadStrategy(result) {
     '='.repeat(40),
     '',
     `Suggested Counter Offer: ${result.suggested_price || 'N/A'}`,
-    `Potential Improvement: ${result.improvement_pct || 'N/A'}`,
+    ...(result.improvement_pct ? [`Estimated Upside vs Offer: ${result.improvement_pct}`] : []),
     `Confidence: ${result.confidence || 'N/A'}`,
     '',
     'WHY THIS PRICE:',
