@@ -99,6 +99,11 @@ class CropAnalysisResponse(BaseModel):
     district: str = ""
     unit: str
     market_price: float
+    p25_price: float | None = None
+    p75_price: float | None = None
+    msp_price: float | None = None
+    below_msp: bool = False
+    bridge_price: float | None = None
     fair_low: float
     fair_high: float
     suggested_price: float

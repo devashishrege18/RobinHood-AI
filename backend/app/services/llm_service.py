@@ -1,14 +1,15 @@
 """
-Unified LLM Router Service for RobinHood AI.
+Unified LLM Router & Grounding Sanitizer for RobinHood AI.
 
 Supports:
   - local Ollama ("ollama")
-  - OpenAI-compatible endpoints ("openai_compatible": HF Inference, vLLM, Modal, RunPod, Groq, OpenRouter)
+  - OpenAI-compatible endpoints ("openai_compatible": Modal, HF Inference, vLLM, RunPod, Groq)
   - Google Gemini ("gemini")
   - Deterministic Agmarknet ML fallback ("local_only" or automatic safety net in "auto" mode)
 
-Every crop/deal query is first enriched with real Agmarknet price benchmarks from
-market_price_service so the LLM never hallucinates market rates.
+Every crop/deal query is enriched with verified Agmarknet benchmarks + MSP floors,
+and LLM text outputs are audited and grounded so contradictory trends, hallucinated
+mandi names, or conflicting counter-offer numbers cannot reach the user.
 """
 
 from __future__ import annotations
@@ -44,6 +45,14 @@ _gemini_client: genai.Client | None = None
 if settings.gemini_api_key:
     _gemini_client = genai.Client(api_key=settings.gemini_api_key)
 
+# Common prompt-leakage tokens or known hallucinated phrases from small SFT models
+_BANNED_FILLER_PATTERNS = (
+    r"stable economic conditions",
+    r"narsapuram",
+    r"2,680",
+    r"clause 8\.2",
+)
+
 
 def _extract_json_object(raw_text: str) -> dict[str, Any]:
     """Parse JSON from model text, handling markdown code fences if present."""
@@ -58,6 +67,149 @@ def _extract_json_object(raw_text: str) -> dict[str, Any]:
         if match:
             return json.loads(match.group(0))
         raise
+
+
+def _has_contradiction(
+    line: str,
+    ml_analysis: dict[str, Any],
+    source_text: str,
+    known_states: set[str],
+    known_districts: set[str],
+) -> bool:
+    """Detect trend contradictions, hallucinated prices, unmentioned mandis, or prompt leakage."""
+    low = line.lower()
+    src_low = source_text.lower()
+
+    for pat in _BANNED_FILLER_PATTERNS:
+        if re.search(pat, low) and not re.search(pat, src_low):
+            return True
+
+    # 1. Trend contradiction check
+    actual_trend = ml_analysis["trend"]
+    if actual_trend == "falling" and re.search(r"\b(rising|upward|increasing|badhega)\b", low):
+        return True
+    if actual_trend == "rising" and re.search(r"\b(falling|downward|decreasing|neeche|gir raha)\b", low):
+        return True
+    if actual_trend == "stable" and re.search(r"\b(sharp(?:ly)? rising|sharp(?:ly)? falling)\b", low):
+        return True
+
+    # 2. Unmentioned state/district hallucination check
+    allowed_locs = {ml_analysis["state"].lower()}
+    if ml_analysis.get("district"):
+        allowed_locs.add(ml_analysis["district"].lower())
+    for st in known_states:
+        if st not in allowed_locs and re.search(rf"\b{re.escape(st)}\b", low) and not re.search(rf"\b{re.escape(st)}\b", src_low):
+            return True
+    for dist in known_districts:
+        if dist not in allowed_locs and re.search(rf"\b{re.escape(dist)}\b", low) and not re.search(rf"\b{re.escape(dist)}\b", src_low):
+            return True
+
+    # 3. Currency / price hallucination check (allow verified values + numbers present in user input)
+    allowed_nums = {
+        ml_analysis["market_price"],
+        ml_analysis["p25_price"],
+        ml_analysis["p75_price"],
+        ml_analysis["bridge_price"],
+        ml_analysis["suggested_price"],
+        ml_analysis["fair_low"],
+        ml_analysis["fair_high"],
+    }
+    if ml_analysis.get("msp_price") is not None:
+        allowed_nums.add(ml_analysis["msp_price"])
+    if ml_analysis.get("offered_price") is not None:
+        allowed_nums.add(ml_analysis["offered_price"])
+    for m in re.finditer(r"\b([0-9][0-9,]*(?:\.[0-9]+)?)\b", src_low):
+        try:
+            allowed_nums.add(float(m.group(1).replace(",", "")))
+        except ValueError:
+            pass
+
+    for m in re.finditer(r"(?:rs\.?|inr|₹)\s*([0-9][0-9,]*(?:\.[0-9]+)?)|([0-9],[0-9]{3}(?:\.[0-9]+)?)", low):
+        raw_num = (m.group(1) or m.group(2) or "").replace(",", "")
+        try:
+            val = float(raw_num)
+        except ValueError:
+            continue
+        if not any(abs(val - ref) <= max(1.0, ref * 0.025) for ref in allowed_nums if ref):
+            return True
+
+    return False
+
+
+def _anchor_analyze_response(
+    resp: AnalyzeResponse,
+    ml_analysis: dict[str, Any] | None,
+    source_text: str,
+) -> AnalyzeResponse:
+    """Anchor prices, risks, reasoning, and summary to verified Agmarknet + MSP data."""
+    if not ml_analysis:
+        return resp
+
+    fallback = market_price_service.build_fallback_analyze_response(source_text, ml_analysis)
+    known_states, known_districts = market_price_service.get_known_locations()
+
+    # Deterministic prices and market comparison
+    resp.market_comparison = fallback.market_comparison
+    resp.suggested_price = fallback.suggested_price
+    resp.improvement_pct = fallback.improvement_pct
+    resp.confidence = "high"
+
+    # Keep only non-contradictory LLM risks, plus always retain critical deterministic risks (MSP, below-mandi, payment delay)
+    clean_llm_risks = [
+        r for r in resp.risks
+        if not _has_contradiction(f"{r.title} {r.description}", ml_analysis, source_text, known_states, known_districts)
+    ]
+    merged_risks = list(fallback.risks)
+    existing_titles = {r.title.lower() for r in merged_risks}
+    for r in clean_llm_risks:
+        if r.title.lower() not in existing_titles and len(merged_risks) < 4:
+            merged_risks.append(r)
+            existing_titles.add(r.title.lower())
+    resp.risks = merged_risks
+    resp.risk_score = max(resp.risk_score, fallback.risk_score) if fallback.risk_score >= 60 else fallback.risk_score
+    resp.risk_level = "high" if resp.risk_score >= 70 else ("medium" if resp.risk_score >= 40 else "low")
+
+    # Ground price_reasoning & negotiation_points (fallback items first + vetted non-contradictory LLM additions)
+    vetted_reasons = [
+        p for p in resp.price_reasoning
+        if not _has_contradiction(p, ml_analysis, source_text, known_states, known_districts)
+    ]
+    resp.price_reasoning = (fallback.price_reasoning + vetted_reasons)[:4]
+
+    vetted_points = [
+        p for p in resp.negotiation_points
+        if not _has_contradiction(p, ml_analysis, source_text, known_states, known_districts)
+    ]
+    resp.negotiation_points = (fallback.negotiation_points[:2] + vetted_points + fallback.negotiation_points[2:])[:4]
+
+    # Always use the consistent, non-contradictory verified summary
+    resp.summary = fallback.summary
+    return resp
+
+
+def _anchor_negotiate_response(
+    resp: NegotiateResponse,
+    ml_analysis: dict[str, Any] | None,
+    source_text: str,
+) -> NegotiateResponse:
+    if not ml_analysis:
+        return resp
+    fallback = market_price_service.build_fallback_negotiate_response(ml_analysis)
+    known_states, known_districts = market_price_service.get_known_locations()
+
+    resp.suggested_price = fallback.suggested_price
+    resp.market_insights = fallback.market_insights
+    resp.confidence = "high"
+
+    vetted_tips = [
+        t for t in resp.negotiation_tips
+        if not _has_contradiction(t, ml_analysis, source_text, known_states, known_districts)
+    ]
+    resp.negotiation_tips = (fallback.negotiation_tips[:2] + vetted_tips + fallback.negotiation_tips[2:])[:4]
+
+    if _has_contradiction(resp.advice, ml_analysis, source_text, known_states, known_districts):
+        resp.advice = fallback.advice
+    return resp
 
 
 async def _call_ollama(messages: list[dict[str, str]]) -> dict[str, Any]:
@@ -116,33 +268,6 @@ async def _call_gemini(system_prompt: str, contents: list[types.Content], schema
     return json.loads(response.text)
 
 
-def _anchor_analyze_response(resp: AnalyzeResponse, ml_analysis: dict[str, Any] | None) -> AnalyzeResponse:
-    """Anchor MarketComparison and suggested price with verified Agmarknet data if matched."""
-    if not ml_analysis:
-        return resp
-    offered_str = (
-        f"Rs {ml_analysis['offered_price']:,.2f}"
-        if ml_analysis["offered_price"] is not None
-        else resp.market_comparison.offered_price
-    )
-    diff_str = (
-        f"{ml_analysis['difference_pct']:+.2f}%"
-        if ml_analysis["difference_pct"] is not None
-        else resp.market_comparison.difference
-    )
-    resp.market_comparison = MarketComparison(
-        commodity=ml_analysis["commodity"],
-        unit=ml_analysis["unit"],
-        market_price=f"Rs {ml_analysis['market_price']:,.2f}",
-        offered_price=offered_str,
-        difference=diff_str,
-    )
-    resp.suggested_price = f"Rs {ml_analysis['suggested_price']:,.2f}"
-    if ml_analysis["improvement_pct"] is not None:
-        resp.improvement_pct = f"{ml_analysis['improvement_pct']:+.2f}%"
-    return resp
-
-
 def _provider_order() -> list[str]:
     mode = settings.llm_provider.strip().lower()
     if mode == "local_only":
@@ -189,6 +314,7 @@ async def analyze_contract(
                 offered_price=entities.get("offered_price"),
                 unit=entities.get("unit"),
                 urgency=entities.get("urgency", "medium"),
+                payment_days=entities.get("payment_days"),
             )
 
     user_sections = []
@@ -212,18 +338,18 @@ async def analyze_contract(
         try:
             if provider == "openai_compatible":
                 result = await _call_openai_compatible(chat_messages)
-                return _anchor_analyze_response(AnalyzeResponse(**result), ml_analysis)
+                return _anchor_analyze_response(AnalyzeResponse(**result), ml_analysis, combined_text)
             if provider == "ollama":
                 result = await _call_ollama(chat_messages)
-                return _anchor_analyze_response(AnalyzeResponse(**result), ml_analysis)
+                return _anchor_analyze_response(AnalyzeResponse(**result), ml_analysis, combined_text)
             if provider == "gemini":
                 contents = [types.Content(role="user", parts=[types.Part.from_text(text=full_user_prompt)])]
                 result = await _call_gemini(CONTRACT_ANALYSIS_PROMPT, contents, AnalyzeResponse)
-                return _anchor_analyze_response(AnalyzeResponse(**result), ml_analysis)
+                return _anchor_analyze_response(AnalyzeResponse(**result), ml_analysis, combined_text)
         except Exception as exc:
             logger.warning("LLM provider '%s' failed (%r); trying next fallback.", provider, exc)
 
-    # Step 3: Deterministic ML + rule-based fallback (works 100% offline with zero LLM cost)
+    # Step 3: Deterministic ML + rule-based fallback
     return market_price_service.build_fallback_analyze_response(combined_text, ml_analysis)
 
 
@@ -239,11 +365,10 @@ async def get_negotiation_advice(
     """Negotiate endpoint grounded in Agmarknet ML + configured LLM provider."""
     system_prompt = build_system_prompt(user_type)
     user_message = build_user_message(product, quantity, current_price, target_price, context)
+    probe_text = f"{product} {current_price} {context}"
 
-    # Enrich with local Agmarknet crop pricing model
     ml_analysis = None
     if settings.enable_market_model and market_price_service.is_ready:
-        probe_text = f"{product} {current_price} {context}"
         entities = market_price_service.extract_entities(probe_text)
         commodity = entities.get("commodity") or product
         ml_analysis = market_price_service.predict_fair_price(
@@ -253,6 +378,7 @@ async def get_negotiation_advice(
             offered_price=entities.get("offered_price"),
             unit=entities.get("unit"),
             urgency=entities.get("urgency", "medium"),
+            payment_days=entities.get("payment_days"),
         )
         if ml_analysis:
             user_message = f"{user_message}\n\n{market_price_service.format_prompt_context(ml_analysis)}"
@@ -265,9 +391,11 @@ async def get_negotiation_advice(
     for provider in _provider_order():
         try:
             if provider == "openai_compatible":
-                return NegotiateResponse(**(await _call_openai_compatible(chat_messages)))
+                result = await _call_openai_compatible(chat_messages)
+                return _anchor_negotiate_response(NegotiateResponse(**result), ml_analysis, probe_text)
             if provider == "ollama":
-                return NegotiateResponse(**(await _call_ollama(chat_messages)))
+                result = await _call_ollama(chat_messages)
+                return _anchor_negotiate_response(NegotiateResponse(**result), ml_analysis, probe_text)
             if provider == "gemini":
                 contents: list[types.Content] = [
                     types.Content(
@@ -277,7 +405,8 @@ async def get_negotiation_advice(
                     for m in conversation_history
                 ]
                 contents.append(types.Content(role="user", parts=[types.Part.from_text(text=user_message)]))
-                return NegotiateResponse(**(await _call_gemini(system_prompt, contents, NegotiateResponse)))
+                result = await _call_gemini(system_prompt, contents, NegotiateResponse)
+                return _anchor_negotiate_response(NegotiateResponse(**result), ml_analysis, probe_text)
         except Exception as exc:
             logger.warning("LLM provider '%s' failed (%r); trying next fallback.", provider, exc)
 

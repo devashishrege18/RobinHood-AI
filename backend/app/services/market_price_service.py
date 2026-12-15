@@ -2,8 +2,9 @@
 Local Crop & Agmarknet Mandi Fair-Price Analysis Service.
 
 Loads the trained HistGradientBoostingRegressor + hierarchical Agmarknet lookup bundle
-(crop_price_bundle.joblib) and provides deterministic, fast CPU market intelligence
-for farmer-customer deal analysis and negotiation bridging.
+(crop_price_bundle.joblib) and provides deterministic, contradiction-free market
+intelligence (including official Government of India 2026-27 MSP floors, p25-p75
+quality spreads, bridge settlement prices, and opening counter-offers).
 """
 
 from __future__ import annotations
@@ -46,6 +47,21 @@ STATE_ALIASES: dict[str, str] = {
     "orissa": "Odisha",
 }
 
+# Official Government of India MSP (INR per quintal) for 2026-27 marketing seasons
+# Sources: PIB / DESAGRI (Rabi 2026-27 & Kharif 2026-27)
+CROP_MSP_QUINTAL: dict[str, float] = {
+    "Wheat": 2585.0,
+    "Paddy (Common)": 2441.0,
+    "Paddy (Basmati)": 2461.0,
+    "Rice": 2441.0,
+    "Maize": 2410.0,
+    "Arhar (Tur/Red Gram)(Whole)": 8450.0,
+    "Soyabean": 5708.0,
+    "Cotton": 8267.0,
+    "Mustard": 6200.0,
+    "Bengal Gram (Gram)(Whole)": 5875.0,
+}
+
 
 class MarketPriceService:
     """Predicts fair crop prices and market trends from trained Agmarknet data."""
@@ -55,6 +71,7 @@ class MarketPriceService:
         self.bundle: dict[str, Any] | None = None
         self._sorted_aliases: list[tuple[str, str]] = []
         self._sorted_states: list[tuple[str, str]] = []
+        self._sorted_districts: list[tuple[str, list[str]]] = []
         self._load()
 
     def _load(self) -> None:
@@ -73,6 +90,15 @@ class MarketPriceService:
             state_map = {s.lower(): s for s in self.bundle.get("states", [])}
             state_map.update({k.lower(): v for k, v in STATE_ALIASES.items()})
             self._sorted_states = sorted(state_map.items(), key=lambda x: len(x[0]), reverse=True)
+
+            dist_to_states: dict[str, list[str]] = {}
+            for st, dists in self.bundle.get("districts_by_state", {}).items():
+                for d in dists:
+                    d_low = d.strip().lower()
+                    if len(d_low) >= 4:
+                        dist_to_states.setdefault(d_low, []).append(st)
+            self._sorted_districts = sorted(dist_to_states.items(), key=lambda x: len(x[0]), reverse=True)
+
             logger.info(
                 "Loaded crop price bundle (%d commodities, %d states, MAE=Rs %.2f/qtl)",
                 len(self.bundle.get("commodities", [])),
@@ -99,7 +125,7 @@ class MarketPriceService:
         }
 
     def extract_entities(self, text: str) -> dict[str, Any]:
-        """Extract commodity, state, district, offered price, unit, quantity, and urgency from text."""
+        """Extract commodity, state, district, offered price, unit, quantity, payment days, and urgency."""
         if not text:
             return {}
         low = text.lower()
@@ -117,11 +143,19 @@ class MarketPriceService:
                 break
 
         district = None
-        if self.bundle and state:
-            for d in self.bundle.get("districts_by_state", {}).get(state, []):
-                if re.search(rf"\b{re.escape(d.lower())}\b", low):
-                    district = d
-                    break
+        if self.bundle:
+            if state:
+                for d in sorted(self.bundle.get("districts_by_state", {}).get(state, []), key=len, reverse=True):
+                    if len(d) >= 4 and re.search(rf"\b{re.escape(d.lower())}\b", low):
+                        district = d
+                        break
+            else:
+                # Resolve district even when user omitted the state name (e.g., "Narsinghpur" -> Madhya Pradesh)
+                for d_low, candidate_states in self._sorted_districts:
+                    if re.search(rf"\b{re.escape(d_low)}\b", low):
+                        district = d_low.title()
+                        state = self._pick_best_state_for_commodity(commodity, candidate_states)
+                        break
 
         # Detect unit explicitly mentioned
         unit = None
@@ -156,6 +190,17 @@ class MarketPriceService:
         if qm:
             quantity = f"{qm.group(1)} {qm.group(2)}"
 
+        # Payment delay / credit days
+        payment_days = None
+        pm = re.search(r"(\d+)\s*(?:day|days|din)\b", low)
+        if pm:
+            try:
+                payment_days = int(pm.group(1))
+            except ValueError:
+                pass
+        elif re.search(r"\b(credit|udhar|delayed payment|after delivery)\b", low):
+            payment_days = 15
+
         # Urgency detection
         urgency = "medium"
         if re.search(r"\b(urgent|immediately|today|perishable|spoil|rotting|jaldi|aaj hi)\b", low):
@@ -170,8 +215,25 @@ class MarketPriceService:
             "offered_price": offered_price,
             "unit": unit,
             "quantity": quantity,
+            "payment_days": payment_days,
             "urgency": urgency,
         }
+
+    def _pick_best_state_for_commodity(self, commodity: str | None, candidate_states: list[str]) -> str:
+        if not candidate_states:
+            return ""
+        if len(candidate_states) == 1 or not commodity or not self.bundle:
+            return candidate_states[0]
+        c_low = commodity.lower()
+        cs_stats = self.bundle.get("commodity_state_stats", {})
+        best_state = candidate_states[0]
+        best_count = -1
+        for st in candidate_states:
+            cnt = cs_stats.get(f"{c_low}||{st.lower()}", {}).get("count", 0)
+            if cnt > best_count:
+                best_count = cnt
+                best_state = st
+        return best_state
 
     def predict_fair_price(
         self,
@@ -184,12 +246,12 @@ class MarketPriceService:
         offered_price: float | None = None,
         unit: str | None = None,
         urgency: str = "medium",
+        payment_days: int | None = None,
     ) -> dict[str, Any] | None:
-        """Compute fair mandi benchmark & counter-offer range using trained ML + Agmarknet stats."""
+        """Compute fair mandi benchmark, MSP floor, bridge price, and seller counter-offer."""
         if not self.bundle or not commodity:
             return None
 
-        # Canonicalize commodity if needed
         canonical = self._resolve_commodity(commodity)
         if not canonical:
             return None
@@ -233,7 +295,6 @@ class MarketPriceService:
         except Exception as exc:
             logger.warning("ML regressor prediction failed, falling back to stats: %s", exc)
 
-        # Blend recent Agmarknet median + seasonal anchor + ML model prediction
         recent_med = float(stats_entry.get("recent_median") or stats_entry["median"])
         components = [recent_med]
         weights = [0.5]
@@ -243,8 +304,7 @@ class MarketPriceService:
         if ml_pred_quintal:
             components.append(ml_pred_quintal)
             weights.append(0.25)
-        total_w = sum(weights)
-        modal_quintal = sum(c * w for c, w in zip(components, weights)) / total_w
+        modal_quintal = sum(c * w for c, w in zip(components, weights)) / sum(weights)
 
         p25_quintal = float(stats_entry["p25"])
         p75_quintal = float(stats_entry["p75"])
@@ -254,7 +314,6 @@ class MarketPriceService:
         # Infer unit if user provided an offered price without an explicit unit
         resolved_unit = unit
         if offered_price is not None and not resolved_unit:
-            # Compare magnitude against modal_quintal vs modal_kg (= modal_quintal / 100)
             modal_kg = modal_quintal / 100.0
             if offered_price <= max(modal_kg * 3.0, 250.0) and modal_quintal > 400.0:
                 resolved_unit = "per kg"
@@ -270,36 +329,50 @@ class MarketPriceService:
         p25_unit = p25_quintal / divisor
         p75_unit = p75_quintal / divisor
 
-        # Fair bridge counter-offer calculation (adjusts by trend & urgency)
-        if trend == "rising" and urgency != "high":
-            fair_target = market_unit_price * 1.02
-            low_band = market_unit_price * 0.98
-            high_band = max(market_unit_price * 1.05, p75_unit)
-        elif trend == "falling" or urgency == "high":
-            fair_target = market_unit_price * 0.97
-            low_band = min(market_unit_price * 0.93, p25_unit)
-            high_band = market_unit_price * 1.01
-        else:
-            fair_target = market_unit_price
-            low_band = market_unit_price * 0.96
-            high_band = market_unit_price * 1.04
+        # Official Government MSP check
+        msp_quintal = CROP_MSP_QUINTAL.get(canonical)
+        msp_unit = (msp_quintal / divisor) if msp_quintal else None
 
-        # If buyer offered close to or above fair target, suggest locking near offer/modal
+        # Bridge price (middle-ground fair settlement), respecting MSP floor when available
+        if trend == "rising" and urgency != "high":
+            bridge_price = market_unit_price * 1.02
+        elif trend == "falling" or urgency == "high":
+            bridge_price = market_unit_price * 0.98
+        else:
+            bridge_price = market_unit_price
+
+        if msp_unit is not None:
+            bridge_price = max(bridge_price, msp_unit)
+
+        # Delayed credit risk premium (15+ days delayed payment adds financing risk for seller)
+        credit_premium = 1.02 if (payment_days is not None and payment_days >= 15) else 1.0
+
+        # Seller's opening counter-offer is ALWAYS >= bridge_price (gives negotiation room)
+        if trend == "rising" and urgency != "high":
+            margin = 1.04
+        elif trend == "falling" or urgency == "high":
+            margin = 1.02
+        else:
+            margin = 1.03
+
+        opening_counter = bridge_price * margin * credit_premium
+        if p75_unit > bridge_price:
+            opening_counter = max(opening_counter, min(p75_unit, bridge_price * 1.06))
+
+        if offered_price is not None and offered_price >= opening_counter:
+            opening_counter = offered_price
+
+        fair_low = max(bridge_price * 0.98, msp_unit) if msp_unit is not None else min(bridge_price, max(p25_unit, market_unit_price * 0.94))
+        fair_high = max(opening_counter, bridge_price)
+
         diff_pct = None
         improvement_pct = None
-        suggested_unit_price = fair_target
+        below_msp = False
         if offered_price is not None and offered_price > 0:
             diff_pct = ((offered_price - market_unit_price) / market_unit_price) * 100.0
-            if offered_price >= fair_target * 0.98:
-                suggested_unit_price = max(offered_price, fair_target)
-            else:
-                # Bridge gap slightly toward buyer if urgency is high, else anchor at fair_target
-                suggested_unit_price = (
-                    (0.75 * fair_target + 0.25 * offered_price)
-                    if urgency == "high"
-                    else fair_target
-                )
-            improvement_pct = ((suggested_unit_price - offered_price) / offered_price) * 100.0
+            improvement_pct = ((opening_counter - offered_price) / offered_price) * 100.0
+            if msp_unit is not None and offered_price < msp_unit:
+                below_msp = True
 
         return {
             "commodity": canonical,
@@ -307,15 +380,21 @@ class MarketPriceService:
             "district": district or "",
             "unit": resolved_unit,
             "market_price": round(market_unit_price, 2),
-            "fair_low": round(min(low_band, high_band), 2),
-            "fair_high": round(max(low_band, high_band), 2),
-            "suggested_price": round(suggested_unit_price, 2),
+            "p25_price": round(p25_unit, 2),
+            "p75_price": round(p75_unit, 2),
+            "msp_price": round(msp_unit, 2) if msp_unit is not None else None,
+            "below_msp": below_msp,
+            "fair_low": round(min(fair_low, fair_high), 2),
+            "fair_high": round(max(fair_low, fair_high), 2),
+            "bridge_price": round(bridge_price, 2),
+            "suggested_price": round(opening_counter, 2),
             "offered_price": round(offered_price, 2) if offered_price is not None else None,
             "difference_pct": round(diff_pct, 2) if diff_pct is not None else None,
             "improvement_pct": round(improvement_pct, 2) if improvement_pct is not None else None,
             "trend": trend,
             "trend_pct": trend_pct,
             "urgency": urgency,
+            "payment_days": payment_days,
             "sample_count": int(stats_entry["count"]),
             "ml_pred_quintal": round(ml_pred_quintal, 2) if ml_pred_quintal else None,
             "modal_quintal": round(modal_quintal, 2),
@@ -342,90 +421,145 @@ class MarketPriceService:
                 return canonical
         return None
 
+    def get_known_locations(self) -> tuple[set[str], set[str]]:
+        """Return lowercase sets of known states and districts for hallucination checks."""
+        if not self.bundle:
+            return set(), set()
+        states = {s.lower() for s in self.bundle.get("states", [])}
+        districts = {
+            d.lower()
+            for dists in self.bundle.get("districts_by_state", {}).values()
+            for d in dists
+            if len(d) >= 5
+        }
+        return states, districts
+
     def format_prompt_context(self, analysis: dict[str, Any]) -> str:
         """Format verified Agmarknet data into an LLM grounding block."""
         unit = analysis["unit"]
+        loc = analysis["state"] + (f" ({analysis['district']})" if analysis["district"] else "")
         lines = [
             "[Verified Agmarknet Crop & Mandi Model Data]",
             f"- Commodity: {analysis['commodity']}",
-            f"- Region: {analysis['state']}" + (f" ({analysis['district']})" if analysis["district"] else ""),
+            f"- Region: {loc}",
             f"- Unit: {unit}",
-            f"- Mandi Fair Modal Price: Rs {analysis['market_price']:,.2f} {unit}",
-            f"- Fair Bargaining Band: Rs {analysis['fair_low']:,.2f} - Rs {analysis['fair_high']:,.2f} {unit}",
-            f"- Recommended Bridge Price: Rs {analysis['suggested_price']:,.2f} {unit}",
+            f"- Mandi Modal Benchmark: Rs {analysis['market_price']:,.2f} {unit}",
+            f"- Typical Mandi Spread (25th-75th pct): Rs {analysis['p25_price']:,.2f} - Rs {analysis['p75_price']:,.2f} {unit}",
+            f"- Bridge Settlement Target: Rs {analysis['bridge_price']:,.2f} {unit}",
+            f"- Recommended Opening Counter-Offer: Rs {analysis['suggested_price']:,.2f} {unit}",
+            f"- Fair Counter-Offer Range: Rs {analysis['fair_low']:,.2f} - Rs {analysis['fair_high']:,.2f} {unit}",
             f"- Market Trend (60d): {analysis['trend']} ({analysis['trend_pct']:+.1f}%)",
             f"- Sample Support: {analysis['sample_count']:,} mandi records",
         ]
+        if analysis.get("msp_price") is not None:
+            lines.append(f"- Official 2026-27 Government MSP Floor: Rs {analysis['msp_price']:,.2f} {unit}")
         if analysis["offered_price"] is not None:
             lines.append(
-                f"- Offered Price: Rs {analysis['offered_price']:,.2f} {unit} "
+                f"- Buyer Offered Price: Rs {analysis['offered_price']:,.2f} {unit} "
                 f"({analysis['difference_pct']:+.2f}% vs mandi modal)"
             )
+        if analysis.get("payment_days"):
+            lines.append(f"- Mentioned Payment Delay: {analysis['payment_days']} days (increases seller credit risk)")
         return "\n".join(lines)
 
     def build_fallback_analyze_response(self, text: str, analysis: dict[str, Any] | None) -> AnalyzeResponse:
-        """Deterministic fallback response when no external LLM is reachable."""
+        """Deterministic fallback response grounded in Agmarknet, MSP floor, and practical mandi rules."""
         if not analysis:
             return AnalyzeResponse(
                 risk_score=50,
                 risk_level="medium",
                 risks=[
                     RiskItem(
-                        title="Incomplete Crop or Contract Details",
+                        title="Incomplete Crop or Deal Details",
                         severity="medium",
-                        description="Mention the crop name, state, quantity, and offered price so RobinHood AI can benchmark against mandi rates.",
+                        description="Mention the crop name, state or mandi, quality/moisture grade, quantity, and offered price for an accurate mandi comparison.",
                         clause_ref="Input Context",
                     )
                 ],
-                summary="Could not identify a specific crop or external LLM response. Please specify crop, state, and offered price.",
+                summary="Could not identify a specific crop or market details. Please specify the commodity, state/mandi, and offered rate.",
                 confidence="low",
             )
 
         diff = analysis["difference_pct"]
-        if diff is not None and diff <= -12:
-            risk_score, risk_level = 80, "high"
-        elif diff is not None and diff <= -4:
-            risk_score, risk_level = 60, "medium"
-        elif diff is not None and diff < 0:
-            risk_score, risk_level = 42, "medium"
-        else:
-            risk_score, risk_level = 25, "low"
+        below_msp = analysis.get("below_msp", False)
+        pdays = analysis.get("payment_days")
+
+        risk_score = 25
+        if below_msp:
+            risk_score = max(risk_score, 85)
+        if diff is not None:
+            if diff <= -12:
+                risk_score = max(risk_score, 80)
+            elif diff <= -4:
+                risk_score = max(risk_score, 60)
+            elif diff < 0:
+                risk_score = max(risk_score, 45)
+        if pdays and pdays >= 15:
+            risk_score = min(95, risk_score + 15)
+
+        risk_level = "high" if risk_score >= 70 else ("medium" if risk_score >= 40 else "low")
+        unit = analysis["unit"]
+        loc = f"{analysis['district']}, {analysis['state']}" if analysis["district"] else analysis["state"]
 
         risks: list[RiskItem] = []
+        if below_msp and analysis.get("msp_price") is not None:
+            risks.append(
+                RiskItem(
+                    title="Below Government MSP Floor",
+                    severity="high",
+                    description=(
+                        f"Offered price (Rs {analysis['offered_price']:,.2f} {unit}) is below the official 2026-27 "
+                        f"Government MSP of Rs {analysis['msp_price']:,.2f} {unit}. Check nearby procurement centers before accepting."
+                    ),
+                    clause_ref="MSP Floor",
+                )
+            )
         if diff is not None and diff < -2:
             risks.append(
                 RiskItem(
                     title="Below-Mandi Offer Price",
                     severity="high" if diff <= -12 else "medium",
-                    description=f"The offered rate (Rs {analysis['offered_price']:,.2f} {analysis['unit']}) is {abs(diff):.1f}% below the {analysis['state']} mandi benchmark (Rs {analysis['market_price']:,.2f}).",
+                    description=(
+                        f"Offered rate (Rs {analysis['offered_price']:,.2f} {unit}) is {abs(diff):.1f}% below the "
+                        f"{loc} Agmarknet modal benchmark (Rs {analysis['market_price']:,.2f} {unit})."
+                    ),
                     clause_ref="Price Benchmark",
                 )
             )
-        if analysis["trend"] == "rising":
+        if pdays and pdays >= 15:
             risks.append(
                 RiskItem(
-                    title="Rising Market Trend",
-                    severity="medium",
-                    description=f"{analysis['commodity']} prices have risen {analysis['trend_pct']:+.1f}% recently in {analysis['state']}, increasing seller leverage.",
-                    clause_ref="Market Trend",
+                    title="Delayed Payment Credit Risk",
+                    severity="high" if pdays >= 30 else "medium",
+                    description=(
+                        f"A {pdays}-day payment window transfers working-capital financing and default risk to the seller. "
+                        "Delayed settlement should carry a higher price or an immediate advance."
+                    ),
+                    clause_ref="Payment Terms",
                 )
             )
-        if analysis["urgency"] == "high":
+        if analysis["trend"] != "stable":
             risks.append(
                 RiskItem(
-                    title="High Urgency / Perishability",
+                    title=f"{analysis['trend'].title()} Mandi Price Trend",
                     severity="medium",
-                    description="Urgent sale limits holding power; prioritize fast settlement within the fair mandi band.",
-                    clause_ref="Delivery Terms",
+                    description=(
+                        f"Recent 60-day {analysis['commodity']} prices in {analysis['state']} show a {analysis['trend']} trend "
+                        f"({analysis['trend_pct']:+.1f}%). Confirm morning auction bids at 2-3 nearby mandis."
+                    ),
+                    clause_ref="Market Trend",
                 )
             )
         if not risks:
             risks.append(
                 RiskItem(
-                    title="Aligned with Mandi Benchmark",
+                    title="Grade and Realization Verification",
                     severity="low",
-                    description=f"Price aligns with {analysis['state']} Agmarknet data ({analysis['sample_count']:,} records).",
-                    clause_ref="Price Benchmark",
+                    description=(
+                        f"Price aligns with {loc} Agmarknet data (spread Rs {analysis['p25_price']:,.2f}-Rs {analysis['p75_price']:,.2f}). "
+                        "Verify moisture content, FAQ grade, weighing, and net freight/commission deductions."
+                    ),
+                    clause_ref="Quality & Deductions",
                 )
             )
 
@@ -433,13 +567,41 @@ class MarketPriceService:
         diff_str = f"{analysis['difference_pct']:+.2f}%" if analysis["difference_pct"] is not None else "N/A"
         imp_str = f"{analysis['improvement_pct']:+.2f}%" if analysis["improvement_pct"] is not None else ""
 
+        reasoning = [
+            f"Agmarknet {loc} modal benchmark is Rs {analysis['market_price']:,.2f} {unit} (25th-75th pct spread: Rs {analysis['p25_price']:,.2f} - Rs {analysis['p75_price']:,.2f}) across {analysis['sample_count']:,} records.",
+            f"Recent 60-day trend is {analysis['trend']} ({analysis['trend_pct']:+.1f}%); opening counter-offer is set at Rs {analysis['suggested_price']:,.2f} {unit} above the Rs {analysis['bridge_price']:,.2f} settlement target.",
+        ]
+        if analysis.get("msp_price") is not None:
+            reasoning.append(
+                f"Anchored above the official 2026-27 Government MSP floor of Rs {analysis['msp_price']:,.2f} {unit}."
+            )
+
+        points = [
+            f"Open with Rs {analysis['suggested_price']:,.2f} {unit} (aiming to settle within Rs {analysis['fair_low']:,.2f} - Rs {analysis['fair_high']:,.2f} {unit} around the Rs {analysis['bridge_price']:,.2f} bridge rate).",
+            "Verify lot moisture/FAQ grade, clean grading, and digital weighment first so quality deductions cannot cut your net realization.",
+            "Tie payment terms directly to price: require immediate UPI/RTGS at pickup for the bridge rate, or add a credit premium for delayed payment.",
+        ]
+        if analysis.get("msp_price") is not None:
+            points.append(
+                f"Check nearby FCI/NAFED/state MSP procurement centers (MSP Rs {analysis['msp_price']:,.2f} {unit}) as leverage against low private bids."
+            )
+
+        summary = (
+            f"For {analysis['commodity']} in {loc}, the Agmarknet modal benchmark is Rs {analysis['market_price']:,.2f} {unit} "
+            f"({analysis['trend']} trend, {analysis['trend_pct']:+.1f}%). "
+            f"Open your counter-offer at Rs {analysis['suggested_price']:,.2f} {unit} to settle within the fair range of "
+            f"Rs {analysis['fair_low']:,.2f} - Rs {analysis['fair_high']:,.2f} {unit} (bridge target: Rs {analysis['bridge_price']:,.2f})."
+        )
+        if analysis.get("msp_price") is not None:
+            summary += f" Protected above the 2026-27 Government MSP floor of Rs {analysis['msp_price']:,.2f} {unit}."
+
         return AnalyzeResponse(
             risk_score=risk_score,
             risk_level=risk_level,
             risks=risks,
             market_comparison=MarketComparison(
                 commodity=analysis["commodity"],
-                unit=analysis["unit"],
+                unit=unit,
                 market_price=f"Rs {analysis['market_price']:,.2f}",
                 offered_price=offered_str,
                 difference=diff_str,
@@ -447,42 +609,41 @@ class MarketPriceService:
             suggested_price=f"Rs {analysis['suggested_price']:,.2f}",
             improvement_pct=imp_str,
             confidence="high",
-            price_reasoning=[
-                f"Computed from {analysis['sample_count']:,} Agmarknet mandi records in {analysis['state']}.",
-                f"Fair bargaining band is Rs {analysis['fair_low']:,.2f} - Rs {analysis['fair_high']:,.2f} {analysis['unit']}.",
-                f"Recent 60-day trend is {analysis['trend']} ({analysis['trend_pct']:+.1f}%).",
-            ],
-            negotiation_points=[
-                f"Share the transparent mandi modal rate of Rs {analysis['market_price']:,.2f} {analysis['unit']} and propose Rs {analysis['suggested_price']:,.2f}.",
-                "Agree on digital weighing and immediate UPI/bank settlement upon pickup to reduce middleman friction.",
-                "Offer consistent grade/quality assurance in exchange for staying within the fair mandi band.",
-            ],
-            summary=(
-                f"Based on {analysis['sample_count']:,} Agmarknet records for {analysis['commodity']} in {analysis['state']}, "
-                f"the modal benchmark is Rs {analysis['market_price']:,.2f} {analysis['unit']} ({analysis['trend']} trend). "
-                f"Recommended bridge counter-offer: Rs {analysis['suggested_price']:,.2f} {analysis['unit']}."
-            ),
+            price_reasoning=reasoning,
+            negotiation_points=points,
+            summary=summary,
         )
 
     def build_fallback_negotiate_response(self, analysis: dict[str, Any] | None) -> NegotiateResponse:
         if not analysis:
             return NegotiateResponse(
-                advice="Please provide crop name, state, and offered price so I can compute mandi benchmarks and suggest a fair counter-offer.",
+                advice="Please provide crop name, state or mandi, quantity, and offered price so I can compute Agmarknet benchmarks and MSP floors.",
                 confidence="low",
             )
+        unit = analysis["unit"]
+        loc = f"{analysis['district']}, {analysis['state']}" if analysis["district"] else analysis["state"]
+        msp_note = (
+            f" Official 2026-27 Government MSP floor is Rs {analysis['msp_price']:,.2f} {unit}."
+            if analysis.get("msp_price") is not None
+            else ""
+        )
         return NegotiateResponse(
             advice=(
-                f"For {analysis['commodity']} in {analysis['state']}, Agmarknet mandi data shows a fair modal price of "
-                f"Rs {analysis['market_price']:,.2f} {analysis['unit']} (trend: {analysis['trend']} {analysis['trend_pct']:+.1f}%). "
-                f"A fair bridge counter-offer for both farmer and customer is Rs {analysis['suggested_price']:,.2f} {analysis['unit']}."
+                f"For {analysis['commodity']} in {loc}, Agmarknet data shows a modal benchmark of Rs {analysis['market_price']:,.2f} {unit} "
+                f"(60-day trend: {analysis['trend']} {analysis['trend_pct']:+.1f}%).{msp_note} "
+                f"Open your counter-offer at Rs {analysis['suggested_price']:,.2f} {unit} and aim to settle near the "
+                f"bridge price of Rs {analysis['bridge_price']:,.2f} {unit} (fair range: Rs {analysis['fair_low']:,.2f} - Rs {analysis['fair_high']:,.2f})."
             ),
-            suggested_price=f"Rs {analysis['suggested_price']:,.2f} {analysis['unit']}",
+            suggested_price=f"Rs {analysis['suggested_price']:,.2f} {unit}",
             negotiation_tips=[
-                f"Quote the {analysis['state']} mandi benchmark (Rs {analysis['market_price']:,.2f} {analysis['unit']}).",
-                f"Stay within Rs {analysis['fair_low']:,.2f} - Rs {analysis['fair_high']:,.2f} {analysis['unit']}.",
-                "Confirm weight verification and same-day payment at delivery.",
+                f"Quote the {loc} mandi benchmark (Rs {analysis['market_price']:,.2f} {unit}) and counter at Rs {analysis['suggested_price']:,.2f} {unit}.",
+                "Verify moisture level, FAQ quality grade, and freight/mandi charges before comparing net realization across nearby mandis.",
+                "Require same-day UPI/RTGS at delivery; delayed credit should require a higher per-quintal rate.",
             ],
-            market_insights=f"Based on {analysis['sample_count']:,} Agmarknet entries ({analysis['trend']} trend).",
+            market_insights=(
+                f"{analysis['sample_count']:,} Agmarknet records | Spread (p25-p75): Rs {analysis['p25_price']:,.2f} - Rs {analysis['p75_price']:,.2f} {unit} | "
+                f"Trend: {analysis['trend']} ({analysis['trend_pct']:+.1f}%)."
+            ),
             confidence="high",
         )
 
