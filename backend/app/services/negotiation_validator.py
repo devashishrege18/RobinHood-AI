@@ -33,6 +33,10 @@ _BANNED_FILLER_PATTERNS = (
     r"narsapuram",
     r"2,680",
     r"clause 8\.2",
+    r"priceengine",
+    r"\bl[0-6]\s*:\s*(?:fresh|stale)\b",
+    r"\bp25\b|\bp75\b|25th-75th",
+    r"halfwidth|conformal|joblib|calibrated",
 )
 
 

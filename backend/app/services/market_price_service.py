@@ -383,63 +383,136 @@ def compute_potential_improvement(
     return round(pct, 2)
 
 
+def _unit_short(unit: str) -> str:
+    return "/kg" if unit == "per kg" else ("/ton" if unit == "per ton" else "/quintal")
+
+
+def _unit_hi(unit: str) -> str:
+    return "प्रति किलो" if unit == "per kg" else ("प्रति टन" if unit == "per ton" else "प्रति क्विंटल")
+
+
+def _fmt_rate(amount: float, unit: str) -> str:
+    return f"₹{amount:,.2f}{_unit_short(unit)}"
+
+
+def _describe_market_source(analysis: dict[str, Any]) -> str:
+    """Human-readable market source & geographic coverage with zero internal ML jargon."""
+    state = analysis.get("state") or "your region"
+    district = analysis.get("district") or ""
+    loc = f"{district}, {state}" if district else state
+    tier = analysis.get("tier", "")
+    age = analysis.get("anchor_age_days")
+    is_live = bool(analysis.get("is_live"))
+
+    if is_live:
+        if tier == "mandi":
+            return f"today's live mandi reports from {loc}"
+        if tier == "district":
+            return f"today's live district mandi reports for {loc}"
+        return f"today's live state-level mandi reports for {state}"
+
+    if state == "All India":
+        return "all-India mandi averages (no recent local or state-level data matched)"
+    if tier == "stale" or (age is not None and age > 14):
+        return f"older mandi records from {loc} (no very recent daily arrivals reported)"
+    if tier == "mandi" and age is not None and age <= 2:
+        return f"recent local mandi price data from {loc}"
+    if tier in ("mandi", "district"):
+        return f"recent district-level mandi price data from {loc}"
+    return f"recent state-level mandi price data from {state}"
+
+
+def _describe_confidence(analysis: dict[str, Any]) -> str:
+    """Return a concise farmer-facing confidence level + plain-language reason."""
+    conf = str(analysis.get("confidence", "medium")).lower()
+    state = analysis.get("state") or ""
+    district = analysis.get("district") or ""
+    tier = analysis.get("tier", "")
+    age = analysis.get("anchor_age_days")
+
+    if conf == "high":
+        loc = f"{district}, {state}" if district else state
+        return f"High — backed by recent daily mandi trades in {loc}."
+    if conf == "medium":
+        return "Medium — based on district or multi-day mandi data in your region rather than a single active mandi."
+    if state == "All India":
+        return "Low — based on all-India averages rather than a specific state or local mandi."
+    if tier == "stale" or (age is not None and age > 14):
+        return "Low — based on older mandi records because recent daily trades were not available."
+    if tier in ("state", "national") or not district:
+        return f"Low — based on {state}-wide averages rather than your local mandi, and price spread is wide."
+    return "Low — local daily price reports are limited or show a wide range."
+
+
+def _describe_msp_line(analysis: dict[str, Any]) -> str:
+    """Clearly separate MSP from market price and label procurement verification honestly."""
+    unit = analysis["unit"]
+    msp_ref = analysis.get("msp_reference")
+    if not analysis.get("msp_eligible") or msp_ref is None:
+        return f"MSP information: Not applicable ({analysis['commodity']} has no government MSP)."
+    rate = _fmt_rate(msp_ref, unit)
+    status = analysis.get("procurement_status", "seasonal_unverified")
+    if status == "verified_active":
+        return f"MSP information: Official MSP is {rate} (government procurement verified active for eligible FAQ lots)."
+    if status == "off_season_unverified":
+        return (
+            f"MSP information: Official MSP is {rate} (reference only — procurement unverified and outside main harvest window; "
+            "it does not guarantee private-market buyers will pay this rate)."
+        )
+    return (
+        f"MSP information: Official MSP is {rate} (reference only — local government procurement availability and FAQ grade are unverified, "
+        "so private mandi sales are not guaranteed at MSP)."
+    )
+
+
 def build_negotiation_scripts(analysis: dict[str, Any], role: str = "seller") -> dict[str, str]:
-    """Generate contradiction-free negotiation scripts in English, Hindi, and Hinglish."""
+    """Generate natural, respectful, contradiction-free negotiation scripts in English, Hindi, and Hinglish."""
     crop = analysis["commodity"]
     unit = analysis["unit"]
+    u_short = _unit_short(unit)
+    u_hi = _unit_hi(unit)
     loc = f"{analysis['district']}, {analysis['state']}" if analysis.get("district") else analysis["state"]
-    market = f"Rs {analysis['market_price']:,.2f}"
-    counter = f"Rs {analysis['counter_offer']:,.2f}"
-    target = f"Rs {analysis['settlement_target']:,.2f}"
-    low = f"Rs {analysis['fair_low']:,.2f}"
-    high = f"Rs {analysis['fair_high']:,.2f}"
-
-    if analysis.get("msp_reference") is not None:
-        if analysis.get("procurement_status") == "verified_active":
-            msp_en = f" Active government MSP procurement is Rs {analysis['msp_reference']:,.2f} {unit}."
-            msp_hi = f" सक्रिय सरकारी MSP खरीदी Rs {analysis['msp_reference']:,.2f} {unit} है।"
-            msp_hg = f" Active sarkari MSP kharidi Rs {analysis['msp_reference']:,.2f} {unit} hai."
-        else:
-            msp_en = (
-                f" (For reference, CACP MSP is Rs {analysis['msp_reference']:,.2f} {unit} if local FAQ procurement is open.)"
-            )
-            msp_hi = (
-                f" (जानकारी के लिए: यदि केंद्र चालू व FAQ गुणवत्ता हो तो सरकारी MSP Rs {analysis['msp_reference']:,.2f} {unit} है।)"
-            )
-            msp_hg = (
-                f" (Reference ke liye: agar local FAQ procurement khula ho to CACP MSP Rs {analysis['msp_reference']:,.2f} {unit} hai.)"
-            )
-    else:
-        msp_en = msp_hi = msp_hg = ""
+    loc_label = "the local mandi" if analysis.get("state") == "All India" else f"{loc} mandi"
+    market = f"₹{analysis['market_price']:,.2f}{u_short}"
+    counter = f"₹{analysis['counter_offer']:,.2f}{u_short}"
+    target = f"₹{analysis['settlement_target']:,.2f}{u_short}"
 
     if role == "buyer":
         return {
             "english": (
-                f"Based on {loc} mandi rates ({market} {unit} for {crop}), I can offer {counter} {unit} "
-                f"for immediate UPI/cash pickup, settling up to {target} {unit} within the fair band ({low} - {high}).{msp_en}"
+                f"Considering current {crop} rates around {market} in {loc_label}, I can open with {counter} "
+                f"for immediate UPI payment and aim to settle near {target} once quality is checked."
             ),
             "hindi": (
-                f"{loc} मंडी में {crop} का औसत भाव {market} {unit} है। तुरंत UPI/नकद भुगतान के साथ मेरा ऑफर {counter} {unit} है, "
-                f"और अच्छी गुणवत्ता पर {target} {unit} तक बात पक्की हो सकती है (उचित सीमा: {low} - {high})।{msp_hi}"
+                f"भाई साहब, मंडी में {crop} का हाल देखते हुए मैं {counter} से बात शुरू कर सकता हूँ। "
+                f"साफ़ गुणवत्ता और तुरंत UPI भुगतान के साथ {target} के आसपास सौदा तय किया जा सकता है।"
             ),
             "hinglish": (
-                f"{loc} mandi mein {crop} ka bhav {market} {unit} chal raha hai. Turant UPI payment par main {counter} {unit} "
-                f"de sakta hoon aur sahi quality par {target} {unit} tak settle kar sakte hain ({low} - {high} range mein).{msp_hg}"
+                f"Bhai sahab, mandi ka haal dekhte hue {crop} ke liye {counter} se baat shuru kar sakte hain. "
+                f"Quality check aur turant UPI payment ke saath {target} ke aas-paas settlement ki koshish karein."
             ),
         }
 
+    msp_en = msp_hi = msp_hg = ""
+    if analysis.get("msp_reference") is not None:
+        msp_val = f"₹{analysis['msp_reference']:,.2f}{u_short}"
+        if analysis.get("procurement_status") == "verified_active":
+            msp_en = f" Active government MSP procurement at {msp_val} also supports this rate."
+            msp_hi = f" सरकारी केंद्र पर {msp_val} की सक्रिय MSP खरीद भी उपलब्ध है।"
+            msp_hg = f" Sarkari kendra par {msp_val} ki active MSP kharidi bhi chalu hai."
+
     return {
         "english": (
-            f"The {loc} mandi benchmark for {crop} is {market} {unit}. My opening ask is {counter} {unit}, "
-            f"and I can settle around {target} {unit} (fair range {low} - {high}) on clean FAQ weight and same-day UPI payment.{msp_en}"
+            f"Looking at recent {crop} prices around {market} in {loc_label}, you can open at {counter}. "
+            f"Once lot quality and same-day payment terms are clear, aim to settle near {target}.{msp_en}"
         ),
         "hindi": (
-            f"{loc} मंडी में {crop} का बाजार भाव {market} {unit} है। साफ FAQ माल व तुरंत UPI भुगतान पर मेरी शुरुआती मांग "
-            f"{counter} {unit} है, और {target} {unit} के आसपास (सीमा: {low} - {high}) सौदा पक्का किया जा सकता है।{msp_hi}"
+            f"भाई साहब, मंडी का हाल देखते हुए {crop} के लिए {counter} ({u_hi}) से बात शुरू कर सकते हैं। "
+            f"साफ़ गुणवत्ता और भुगतान की शर्तें साफ़ होने के बाद {target} के आसपास सौदा पक्का करने की कोशिश करें।{msp_hi}"
         ),
         "hinglish": (
-            f"{loc} mandi mein {crop} ka rate {market} {unit} chal raha hai. Saaf FAQ maal aur turant UPI payment par "
-            f"mera opening rate {counter} {unit} hai, aur {target} {unit} ke aas-paas ({low} - {high} range mein) final kar sakte hain.{msp_hg}"
+            f"Bhai sahab, mandi ka haal dekhte hue {crop} ke liye {counter} se baat shuru kar sakte hain. "
+            f"Quality aur payment terms clear karne ke baad {target} ke aas-paas settlement ki koshish karein.{msp_hg}"
         ),
     }
 
@@ -735,6 +808,9 @@ class MarketPriceService:
         range_hi_q = float(q["range_high"])
         sample_count = int(q["n_obs"])
         confidence = str(q.get("confidence", "medium"))
+        used_tier = str(q.get("tier", "state"))
+        used_age = int(q.get("anchor_age_days", 0))
+        is_live = False
         source_tag = f"PriceEngine v2 ({q['source']})"
 
         # 2. Live data.gov.in Agmarknet API overlay (when DATA_GOV_API_KEY is set)
@@ -753,7 +829,10 @@ class MarketPriceService:
             hw = max(0.05, math.log(max(range_hi_q, modal_quintal) / max(q["fair_price"], 1.0)))
             range_lo_q = modal_quintal * math.exp(-hw)
             range_hi_q = modal_quintal * math.exp(hw)
-            live_tier = live.get("tier")
+            live_tier = str(live.get("tier", "state"))
+            used_tier = live_tier
+            used_age = 0
+            is_live = True
             spread_ratio = ((p75_quintal - p25_quintal) / modal_quintal) if modal_quintal > 0 else 1.0
             if live_tier in ("state", "national") or sample_count < 2 or hw >= 0.40 or spread_ratio > 0.50:
                 confidence = "low"
@@ -924,11 +1003,16 @@ class MarketPriceService:
             "trend_pct": trend_pct,
             "urgency": urgency,
             "confidence": confidence,
+            "tier": used_tier,
+            "anchor_age_days": used_age,
+            "is_live": is_live,
             "payment_days": payment_days,
             "sample_count": sample_count,
             "source_tag": source_tag,
             "modal_quintal": round(modal_quintal, 2),
         }
+        result["market_source_label"] = _describe_market_source(result)
+        result["confidence_explanation"] = _describe_confidence(result)
         result["negotiation_scripts"] = build_negotiation_scripts(result, role=norm_role)
         return result
 
@@ -950,6 +1034,8 @@ class MarketPriceService:
             "offered_price": analysis["offered_price"],
             "potential_improvement": analysis["potential_improvement"],
             "confidence": analysis["confidence"],
+            "confidence_explanation": analysis.get("confidence_explanation", ""),
+            "market_source": analysis.get("market_source_label", ""),
         }
 
     def _resolve_commodity(self, name: str) -> str | None:
@@ -988,21 +1074,20 @@ class MarketPriceService:
 
     def format_prompt_context(self, analysis: dict[str, Any]) -> str:
         unit = analysis["unit"]
-        loc = analysis["state"] + (f" ({analysis['district']})" if analysis["district"] else "")
+        loc = analysis["state"] + (f" ({analysis['district']})" if analysis.get("district") else "")
         lines = [
-            "[Verified Agmarknet Crop & Mandi Model Data]",
+            "[Verified Mandi Benchmark Data]",
             f"- Commodity: {analysis['commodity']}",
-            f"- Region: {loc}",
+            f"- Market Coverage: {loc} ({analysis.get('market_source_label', '')})",
             f"- Unit: {unit}",
-            f"- Actual Mandi Modal Price: Rs {analysis['market_price']:,.2f} {unit}",
-            f"- Typical Mandi Spread (25th-75th pct): Rs {analysis['p25_price']:,.2f} - Rs {analysis['p75_price']:,.2f} {unit}",
-            f"- Bridge Price: Rs {analysis['bridge_price']:,.2f} {unit}",
-            f"- Settlement Target: Rs {analysis['settlement_target']:,.2f} {unit}",
-            f"- Recommended Opening Counter-Offer: Rs {analysis['counter_offer']:,.2f} {unit}",
-            f"- Fair Price Range: Rs {analysis['fair_low']:,.2f} - Rs {analysis['fair_high']:,.2f} {unit}",
-            f"- Active Floor Policy ({analysis['floor_type']}): Rs {analysis['negotiation_floor']:,.2f} {unit}",
-            f"- Market Trend (60d): {analysis['trend']} ({analysis['trend_pct']:+.1f}%)",
-            f"- Confidence: {analysis['confidence']} | Source: {analysis['source_tag']} ({analysis['sample_count']:,} observations)",
+            f"- Actual Mandi Market Price: {_fmt_rate(analysis['market_price'], unit)}",
+            f"- Market Price Range: {_fmt_rate(analysis['fair_low'], unit)} to {_fmt_rate(analysis['fair_high'], unit)}",
+            f"- Recommended Opening Price: {_fmt_rate(analysis['counter_offer'], unit)}",
+            f"- Recommended Settlement Target: {_fmt_rate(analysis['settlement_target'], unit)}",
+            f"- Bridge Price: {_fmt_rate(analysis['bridge_price'], unit)}",
+            f"- Seller-Protection Floor ({analysis['floor_type']}): {_fmt_rate(analysis['negotiation_floor'], unit)}",
+            f"- Recent Price Trend: {analysis['trend']} ({analysis['trend_pct']:+.1f}%)",
+            f"- Price Confidence: {analysis.get('confidence_explanation', analysis['confidence'])}",
         ]
         if analysis.get("msp_reference") is not None:
             label = (
@@ -1067,11 +1152,11 @@ class MarketPriceService:
         if below_msp and analysis.get("msp_reference") is not None:
             risks.append(
                 RiskItem(
-                    title="Below Government MSP Floor" if proc_verified else "Below Official MSP Reference",
+                    title="Below Government MSP" if proc_verified else "Below Official MSP Reference",
                     severity="high" if proc_verified else "medium",
                     description=(
-                        f"Offered price (Rs {analysis['offered_price']:,.2f} {unit}) is below the official Government MSP "
-                        f"reference of Rs {analysis['msp_reference']:,.2f} {unit}. {analysis['procurement_note']}"
+                        f"Buyer's offer ({_fmt_rate(analysis['offered_price'], unit)}) is below the official Government MSP "
+                        f"of {_fmt_rate(analysis['msp_reference'], unit)}. {_describe_msp_line(analysis)}"
                     ),
                     clause_ref="MSP Benchmark",
                 )
@@ -1079,11 +1164,11 @@ class MarketPriceService:
         if diff is not None and diff < -2:
             risks.append(
                 RiskItem(
-                    title="Below-Mandi Offer Price",
+                    title="Below-Market Offer Price",
                     severity="high" if diff <= -12 else "medium",
                     description=(
-                        f"Offered rate (Rs {analysis['offered_price']:,.2f} {unit}) is {abs(diff):.1f}% below the "
-                        f"{loc} actual mandi modal benchmark (Rs {analysis['market_price']:,.2f} {unit})."
+                        f"Buyer's offer ({_fmt_rate(analysis['offered_price'], unit)}) is {abs(diff):.1f}% below the "
+                        f"{loc} market benchmark ({_fmt_rate(analysis['market_price'], unit)})."
                     ),
                     clause_ref="Price Benchmark",
                 )
@@ -1094,8 +1179,8 @@ class MarketPriceService:
                     title="Delayed Payment Credit Risk",
                     severity="high" if pdays >= 30 else "medium",
                     description=(
-                        f"A {pdays}-day payment window transfers working-capital financing and default risk to the seller. "
-                        "Delayed settlement should carry a higher price or an immediate advance."
+                        f"Waiting {pdays} days for payment puts financing and default risk on the farmer. "
+                        "Ask for immediate UPI/bank settlement or a higher price for delayed credit."
                     ),
                     clause_ref="Payment Terms",
                 )
@@ -1103,11 +1188,11 @@ class MarketPriceService:
         if analysis["trend"] != "stable":
             risks.append(
                 RiskItem(
-                    title=f"{analysis['trend'].title()} Mandi Price Trend",
+                    title=f"{analysis['trend'].title()} Market Price Trend",
                     severity="medium",
                     description=(
-                        f"Recent 60-day {analysis['commodity']} prices in {analysis['state']} show a {analysis['trend']} trend "
-                        f"({analysis['trend_pct']:+.1f}%). Confirm morning auction bids at 2-3 nearby mandis."
+                        f"Recent {analysis['commodity']} prices in {analysis['state']} have been {analysis['trend']} "
+                        f"({analysis['trend_pct']:+.1f}%). Check morning bids at 2-3 nearby mandis before closing."
                     ),
                     clause_ref="Market Trend",
                 )
@@ -1115,11 +1200,11 @@ class MarketPriceService:
         if analysis.get("market_below_floor"):
             risks.append(
                 RiskItem(
-                    title="Mandi Market Band Below Active Floor",
+                    title="Mandi Range Below Configured Floor",
                     severity="medium",
                     description=(
-                        f"The {loc} mandi band (Rs {analysis['fair_low']:,.2f} - Rs {analysis['fair_high']:,.2f} {unit}) trades "
-                        f"entirely below your active floor policy (Rs {analysis['negotiation_floor']:,.2f} {unit}). Private buyers may not clear above the mandi band."
+                        f"Recent trades in {loc} ({_fmt_rate(analysis['fair_low'], unit)} - {_fmt_rate(analysis['fair_high'], unit)}) "
+                        f"are below your seller-protection floor ({_fmt_rate(analysis['negotiation_floor'], unit)}). Private buyers may resist closing above the local market range."
                     ),
                     clause_ref="Floor vs Market",
                 )
@@ -1127,54 +1212,55 @@ class MarketPriceService:
         if not risks:
             risks.append(
                 RiskItem(
-                    title="Grade and Realization Verification",
+                    title="Quality and Weighing Check",
                     severity="low",
                     description=(
-                        f"Price aligns with {loc} mandi data (spread Rs {analysis['p25_price']:,.2f}-Rs {analysis['p75_price']:,.2f}). "
-                        "Verify moisture content, FAQ grade, weighing, and net freight/commission deductions."
+                        f"This offer sits within the typical {loc} market range ({_fmt_rate(analysis['fair_low'], unit)} - {_fmt_rate(analysis['fair_high'], unit)}). "
+                        "Confirm moisture limit, clean weighing, and deduction rules before finalizing."
                     ),
                     clause_ref="Quality & Deductions",
                 )
             )
 
-        offered_str = f"Rs {analysis['offered_price']:,.2f}" if analysis["offered_price"] is not None else "Not specified"
+        u_short = _unit_short(unit)
+        offered_str = f"₹{analysis['offered_price']:,.2f}" if analysis["offered_price"] is not None else "Not specified"
         diff_str = f"{analysis['difference_pct']:+.2f}%" if analysis["difference_pct"] is not None else "N/A"
         imp_str = f"+{analysis['potential_improvement']:.2f}%" if analysis["potential_improvement"] is not None else None
+        source_desc = analysis.get("market_source_label") or _describe_market_source(analysis)
+        conf_desc = analysis.get("confidence_explanation") or _describe_confidence(analysis)
+        msp_line = _describe_msp_line(analysis)
 
         floor_label = (
-            "verified procurement-backed MSP floor"
+            "verified government MSP floor"
             if analysis["floor_type"] == "procurement_backed_msp"
-            else "configured seller-protection floor"
+            else "recommended seller-protection floor"
         )
-        reasoning = [
-            f"{analysis['source_tag']} actual mandi benchmark for {loc} is Rs {analysis['market_price']:,.2f} {unit} (25th-75th pct spread: Rs {analysis['p25_price']:,.2f} - Rs {analysis['p75_price']:,.2f}).",
-            f"Recent 60-day trend is {analysis['trend']} ({analysis['trend_pct']:+.1f}%); opening counter-offer is Rs {analysis['counter_offer']:,.2f} {unit}, aiming for a settlement target of Rs {analysis['settlement_target']:,.2f} {unit} (bridge: Rs {analysis['bridge_price']:,.2f} {unit}, {floor_label}: Rs {analysis['negotiation_floor']:,.2f} {unit}).",
-        ]
-        if analysis.get("msp_reference") is not None:
-            reasoning.append(analysis["procurement_note"])
+        loc_display = "across India" if analysis["state"] == "All India" else f"in {loc}"
 
-        points = [
-            f"Open with Rs {analysis['counter_offer']:,.2f} {unit} and aim to settle near Rs {analysis['settlement_target']:,.2f} {unit} (observed mandi band: Rs {analysis['fair_low']:,.2f} - Rs {analysis['fair_high']:,.2f} {unit}).",
-            "Verify lot moisture/FAQ grade, clean grading, and digital weighment first so quality deductions cannot cut your net realization.",
-            "Tie payment terms directly to price: require immediate UPI/RTGS at pickup for the settlement target, or add a credit premium for delayed payment.",
+        # Structured farmer-friendly reasoning (A -> B -> C -> E)
+        reasoning = [
+            f"Negotiation Recommendation: Quote ₹{analysis['counter_offer']:,.2f}{u_short} to open, target settlement near ₹{analysis['settlement_target']:,.2f}{u_short}, and avoid selling below your {floor_label} of ₹{analysis['negotiation_floor']:,.2f}{u_short}.",
+            f"Market Situation: Based on {source_desc}, {analysis['commodity']} typically trades around ₹{analysis['market_price']:,.2f}{u_short} {loc_display} (market range ₹{analysis['fair_low']:,.2f} - ₹{analysis['fair_high']:,.2f}{u_short}, recent trend {analysis['trend']} at {analysis['trend_pct']:+.1f}%).",
+            msp_line,
+            f"Price Confidence: {conf_desc}",
         ]
-        if analysis.get("msp_reference") is not None:
-            points.append(
-                f"Official CACP MSP reference is Rs {analysis['msp_reference']:,.2f} {unit}; check whether nearby government procurement centers are actively buying FAQ lots before relying on it as an alternative floor."
-            )
+
+        scripts = analysis["negotiation_scripts"]
+        points = [
+            scripts["english"],
+            f"Hinglish script: \"{scripts['hinglish']}\"",
+            f"Hindi script: \"{scripts['hindi']}\"",
+            "Confirm moisture level, FAQ grain grade, digital weighing, and same-day UPI/RTGS payment before unloading.",
+        ]
 
         summary = (
-            f"For {analysis['commodity']} in {loc}, the {analysis['source_tag']} actual mandi benchmark is Rs {analysis['market_price']:,.2f} {unit} "
-            f"({analysis['trend']} trend, {analysis['trend_pct']:+.1f}%). "
-            f"Open your counter-offer at Rs {analysis['counter_offer']:,.2f} {unit} targeting a settlement around "
-            f"Rs {analysis['settlement_target']:,.2f} {unit} (observed mandi band: Rs {analysis['fair_low']:,.2f} - Rs {analysis['fair_high']:,.2f} {unit}; "
-            f"bridge: Rs {analysis['bridge_price']:,.2f} {unit}; {floor_label}: Rs {analysis['negotiation_floor']:,.2f} {unit})."
+            f"A. Negotiation Recommendation: Open at ₹{analysis['counter_offer']:,.2f}{u_short}, aim to settle near "
+            f"₹{analysis['settlement_target']:,.2f}{u_short}, and keep ₹{analysis['negotiation_floor']:,.2f}{u_short} as your {floor_label}.\n"
+            f"B. Market Situation: Based on {source_desc}, {analysis['commodity']} benchmarks at ₹{analysis['market_price']:,.2f}{u_short} "
+            f"(market range ₹{analysis['fair_low']:,.2f} - ₹{analysis['fair_high']:,.2f}{u_short}; trend: {analysis['trend']}, {analysis['trend_pct']:+.1f}%).\n"
+            f"C. {msp_line}\n"
+            f"D. Confidence & Limitations: {conf_desc}"
         )
-        if analysis.get("msp_reference") is not None:
-            if proc_verified:
-                summary += f" Verified active Government MSP floor: Rs {analysis['msp_reference']:,.2f} {unit}."
-            else:
-                summary += f" Official MSP reference: Rs {analysis['msp_reference']:,.2f} {unit} (procurement unverified; advisory benchmark only)."
 
         return AnalyzeResponse(
             risk_score=risk_score,
@@ -1183,16 +1269,16 @@ class MarketPriceService:
             market_comparison=MarketComparison(
                 commodity=analysis["commodity"],
                 unit=unit,
-                market_price=f"Rs {analysis['market_price']:,.2f}",
+                market_price=f"₹{analysis['market_price']:,.2f}",
                 offered_price=offered_str,
                 difference=diff_str,
             ),
-            suggested_price=f"Rs {analysis['counter_offer']:,.2f}",
+            suggested_price=f"₹{analysis['counter_offer']:,.2f}",
             improvement_pct=imp_str,
             confidence=analysis["confidence"],
             price_reasoning=reasoning,
             negotiation_points=points,
-            negotiation_scripts=analysis["negotiation_scripts"],
+            negotiation_scripts=scripts,
             price_breakdown=self.build_price_breakdown(analysis),
             summary=summary,
         )
@@ -1204,41 +1290,46 @@ class MarketPriceService:
     ) -> NegotiateResponse:
         if not analysis:
             return NegotiateResponse(
-                advice="Please provide crop name, state or mandi, quantity, and offered price so I can compute Agmarknet benchmarks and MSP references.",
+                advice="Please share your crop name, state or district, quantity, and offered price so I can prepare a clear market comparison and negotiation plan.",
                 confidence="low",
             )
         unit = analysis["unit"]
-        loc = f"{analysis['district']}, {analysis['state']}" if analysis["district"] else analysis["state"]
-        if analysis.get("msp_reference") is not None:
-            if analysis["procurement_status"] == "verified_active":
-                msp_note = f" Verified active Government MSP floor is Rs {analysis['msp_reference']:,.2f} {unit}."
-            else:
-                msp_note = f" Official Government MSP reference is Rs {analysis['msp_reference']:,.2f} {unit} (local procurement & FAQ grade unverified)."
-        else:
-            msp_note = ""
-
+        u_short = _unit_short(unit)
+        source_desc = analysis.get("market_source_label") or _describe_market_source(analysis)
+        conf_desc = analysis.get("confidence_explanation") or _describe_confidence(analysis)
+        msp_line = _describe_msp_line(analysis)
         scripts = build_negotiation_scripts(analysis, role=role)
+
+        if role == "buyer":
+            rec_line = (
+                f"A. Negotiation Recommendation: Open your offer around ₹{analysis['counter_offer']:,.2f}{u_short} and aim to settle near "
+                f"₹{analysis['settlement_target']:,.2f}{u_short} (fair mid-point: ₹{analysis['bridge_price']:,.2f}{u_short})."
+            )
+        else:
+            rec_line = (
+                f"A. Negotiation Recommendation: Open at ₹{analysis['counter_offer']:,.2f}{u_short}, target settlement near "
+                f"₹{analysis['settlement_target']:,.2f}{u_short}, and protect a floor of ₹{analysis['negotiation_floor']:,.2f}{u_short}."
+            )
+
         advice = (
-            f"For {analysis['commodity']} in {loc}, {analysis['source_tag']} shows an actual mandi modal benchmark of "
-            f"Rs {analysis['market_price']:,.2f} {unit} (60-day trend: {analysis['trend']} {analysis['trend_pct']:+.1f}%).{msp_note} "
-            f"Open at Rs {analysis['counter_offer']:,.2f} {unit} and aim for a settlement target of Rs {analysis['settlement_target']:,.2f} {unit} "
-            f"(bridge price: Rs {analysis['bridge_price']:,.2f} {unit}; fair range: Rs {analysis['fair_low']:,.2f} - Rs {analysis['fair_high']:,.2f} {unit})."
+            f"{rec_line}\n"
+            f"B. Market Situation: Based on {source_desc}, {analysis['commodity']} benchmarks at ₹{analysis['market_price']:,.2f}{u_short} "
+            f"(typical market range ₹{analysis['fair_low']:,.2f} - ₹{analysis['fair_high']:,.2f}{u_short}; trend: {analysis['trend']}, {analysis['trend_pct']:+.1f}%).\n"
+            f"C. {msp_line}\n"
+            f"D. Confidence & Limitations: {conf_desc}"
         )
         return NegotiateResponse(
             advice=advice,
-            suggested_price=f"Rs {analysis['counter_offer']:,.2f} {unit}",
+            suggested_price=f"₹{analysis['counter_offer']:,.2f}{u_short}",
             negotiation_tips=[
                 scripts["english"],
-                scripts["hindi"],
-                scripts["hinglish"],
-                "Verify moisture/FAQ grade, weighment, and same-day UPI/RTGS terms so quality or credit deductions do not erode net realization.",
+                f"Hinglish: {scripts['hinglish']}",
+                f"Hindi: {scripts['hindi']}",
+                "Confirm moisture content, clean weighing, and same-day UPI/bank payment before closing the deal.",
             ],
             negotiation_scripts=scripts,
             price_breakdown=self.build_price_breakdown(analysis),
-            market_insights=(
-                f"Source: {analysis['source_tag']} ({analysis['sample_count']:,} obs) | Spread (p25-p75): Rs {analysis['p25_price']:,.2f} - Rs {analysis['p75_price']:,.2f} {unit} | "
-                f"Trend: {analysis['trend']} ({analysis['trend_pct']:+.1f}%) | Confidence: {analysis['confidence']}."
-            ),
+            market_insights=f"Market range: ₹{analysis['fair_low']:,.2f} - ₹{analysis['fair_high']:,.2f}{u_short} | Trend: {analysis['trend']} ({analysis['trend_pct']:+.1f}%) | Confidence: {conf_desc}",
             confidence=analysis["confidence"],
         )
 

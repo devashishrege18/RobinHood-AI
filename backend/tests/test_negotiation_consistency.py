@@ -232,7 +232,7 @@ class TestNegotiationConsistency(unittest.TestCase):
             )
         self.assertEqual(r.status_code, 200, r.text)
         body = r.json()
-        self.assertEqual(body["market_comparison"]["market_price"], "Rs 2,660.00")
+        self.assertEqual(body["market_comparison"]["market_price"], "₹2,660.00")
         expected_imp = compute_potential_improvement(body["price_breakdown"]["counter_offer"], 2450.0, "seller")
         self.assertEqual(body["improvement_pct"], f"+{expected_imp:.2f}%")
 
@@ -334,8 +334,33 @@ class TestNegotiationConsistency(unittest.TestCase):
             "**Guaranteed minimum Rs 2,585** even from private traders.",
             '{"price": 1800, "note": "1800 per unit"}',
             "Counter with `1800` or accept **1900**!",
+            "PriceEngine v2 L3:fresh shows p25-p75 spread calibrated via joblib.",
         ):
             self.assertTrue(has_contradiction(bypass, w, "Selling Wheat in Narsinghpur Madhya Pradesh", ks, kd), bypass)
+
+    def test_farmer_facing_outputs_contain_zero_internal_ml_jargon(self) -> None:
+        r = self.client.post(
+            "/api/analyze",
+            json={"text": "Buyer offering Rs 2200/quintal for Wheat in Narsinghpur Madhya Pradesh, 15 days payment"},
+        )
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        user_blob = json.dumps(
+            {
+                "summary": body["summary"],
+                "reasoning": body["price_reasoning"],
+                "points": body["negotiation_points"],
+                "scripts": body["negotiation_scripts"],
+                "risks": body["risks"],
+            },
+            ensure_ascii=False,
+        )
+        for forbidden in ("PriceEngine", "L0:", "L1:", "L2:", "L3:", "L4:", "L5:", "L6:", "p25", "p75", "obs)", "data.gov.in", "joblib"):
+            self.assertNotIn(forbidden, user_blob)
+        self.assertIn("A. Negotiation Recommendation:", body["summary"])
+        self.assertIn("B. Market Situation:", body["summary"])
+        self.assertIn("C. MSP information:", body["summary"])
+        self.assertIn("D. Confidence & Limitations:", body["summary"])
 
 
 if __name__ == "__main__":
