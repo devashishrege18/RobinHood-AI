@@ -34,6 +34,15 @@ class Settings(BaseSettings):
     data_gov_resource_id: str = "9ef84268-d588-465a-a308-a864a43d0070"
     live_mandi_cache_ttl_seconds: int = 21600
 
+    # Seller protection & MSP floor policy:
+    # - "verified_msp_or_market" (default): apply MSP as hard floor only when crop is eligible
+    #   AND active procurement + FAQ quality are verified; otherwise use seller_protection_floor_ratio
+    #   against mandi benchmark and show MSP strictly as a reference benchmark.
+    # - "strict_msp_floor": always enforce MSP floor on eligible crops (explicit seller policy).
+    # - "market_only": ignore MSP when setting negotiation floor; show MSP as reference only.
+    seller_protection_policy: str = "verified_msp_or_market"
+    seller_protection_floor_ratio: float = 0.96
+
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"

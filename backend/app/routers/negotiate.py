@@ -88,6 +88,10 @@ async def crop_analysis(request: CropAnalysisRequest) -> CropAnalysisResponse:
         unit=request.unit or None,
         urgency=request.urgency,
         month=request.month,
+        payment_days=request.payment_days,
+        procurement_verified=request.procurement_verified,
+        quality_faq_verified=request.quality_faq_verified,
+        role=request.role,
     )
     if not result:
         raise HTTPException(

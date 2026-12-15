@@ -2,6 +2,8 @@
 Pydantic models for API request and response schemas.
 """
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 
@@ -41,14 +43,25 @@ class AnalyzeResponse(BaseModel):
         default_factory=MarketComparison,
         description="Market price comparison",
     )
-    suggested_price: str = Field("", description="AI-suggested counter offer")
-    improvement_pct: str = Field("", description="Potential improvement percentage")
+    suggested_price: str = Field("", description="AI-suggested opening counter offer")
+    improvement_pct: str | None = Field(
+        None,
+        description="Potential improvement percentage (null when no valid offer baseline)",
+    )
     confidence: str = Field("medium", description="'low', 'medium', 'high'")
     price_reasoning: list[str] = Field(
         default_factory=list, description="Why this price is suggested"
     )
     negotiation_points: list[str] = Field(
         default_factory=list, description="Talk track / negotiation points"
+    )
+    negotiation_scripts: dict[str, str] = Field(
+        default_factory=dict,
+        description="Validated negotiation scripts in English, Hindi, and Hinglish",
+    )
+    price_breakdown: dict[str, Any] | None = Field(
+        None,
+        description="Deterministic market, MSP reference, procurement status, floor, settlement target, and counter-offer breakdown",
     )
     summary: str = Field("", description="Brief summary of the analysis")
 
@@ -77,6 +90,8 @@ class NegotiateResponse(BaseModel):
     advice: str = Field(...)
     suggested_price: str = Field("")
     negotiation_tips: list[str] = Field(default_factory=list)
+    negotiation_scripts: dict[str, str] = Field(default_factory=dict)
+    price_breakdown: dict[str, Any] | None = None
     market_insights: str = Field("")
     confidence: str = Field("medium")
 
@@ -90,6 +105,10 @@ class CropAnalysisRequest(BaseModel):
     unit: str = Field("", description="'per kg', 'per quintal', or 'per ton' (auto-detected if empty)")
     urgency: str = Field("medium", description="'low', 'medium', or 'high'")
     month: int | None = Field(None, description="Month 1-12 for seasonal pricing")
+    payment_days: int | None = Field(None, description="Payment credit period in days")
+    procurement_verified: bool | None = Field(None, description="Whether active government procurement center availability is verified")
+    quality_faq_verified: bool | None = Field(None, description="Whether crop meets FAQ/grade and moisture norms")
+    role: str = Field("seller", description="'seller' (farmer) or 'buyer' (customer)")
 
 
 class CropAnalysisResponse(BaseModel):
@@ -101,21 +120,32 @@ class CropAnalysisResponse(BaseModel):
     market_price: float
     p25_price: float | None = None
     p75_price: float | None = None
+    msp_eligible: bool = False
     msp_price: float | None = None
+    msp_reference: float | None = None
+    procurement_status: str = "not_applicable"
+    procurement_note: str = ""
+    negotiation_floor: float | None = None
+    floor_type: str = "configured_seller_policy"
     below_msp: bool = False
     bridge_price: float | None = None
+    settlement_target: float | None = None
     fair_low: float
     fair_high: float
     suggested_price: float
+    counter_offer: float | None = None
     offered_price: float | None = None
     difference_pct: float | None = None
     improvement_pct: float | None = None
+    potential_improvement: float | None = None
     trend: str
     trend_pct: float
     urgency: str
+    confidence: str = "medium"
     sample_count: int
     ml_pred_quintal: float | None = None
     modal_quintal: float
+    negotiation_scripts: dict[str, str] = Field(default_factory=dict)
 
 
 class HealthResponse(BaseModel):
