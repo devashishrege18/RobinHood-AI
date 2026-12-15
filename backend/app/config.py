@@ -17,19 +17,22 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "robinhood-negotiator"
 
-    # Custom / hosted OpenAI-compatible endpoint (HF Inference, Modal, vLLM, Groq, OpenRouter)
+    # Custom / hosted OpenAI-compatible endpoint (Modal, HF Inference, vLLM, RunPod, Groq)
     custom_llm_base_url: str = ""
     custom_llm_api_key: str = ""
     custom_llm_model: str = ""
     llm_timeout_seconds: float = 120.0
 
-    # Gemini fallback / primary settings
+    # Gemini optional fallback settings
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
     gemini_temperature: float = 0.7
 
-    # Trained local Crop & Mandi Fair-Price Model
+    # Trained PriceEngine v2 + Optional Live data.gov.in Agmarknet API
     enable_market_model: bool = True
+    data_gov_api_key: str = ""
+    data_gov_resource_id: str = "9ef84268-d588-465a-a308-a864a43d0070"
+    live_mandi_cache_ttl_seconds: int = 21600
 
     class Config:
         env_file = ".env"

@@ -1,10 +1,11 @@
 """
-Local Crop & Agmarknet Mandi Fair-Price Analysis Service.
+Crop & Agmarknet Mandi Fair-Price Analysis Service (v2).
 
-Loads the trained HistGradientBoostingRegressor + hierarchical Agmarknet lookup bundle
-(crop_price_bundle.joblib) and provides deterministic, contradiction-free market
-intelligence (including official Government of India 2026-27 MSP floors, p25-p75
-quality spreads, bridge settlement prices, and opening counter-offers).
+Combines:
+  1. RuntimePriceEngine v2 (price_bundle.joblib, <1 ms, zero sklearn/pandas at runtime)
+  2. Optional Live data.gov.in Agmarknet Daily Mandi API lookup (6h in-memory TTL cache)
+  3. Official 2026-27 Government of India MSP Floors, Hindi/English crop aliases,
+     reverse district->state lookup, and contradiction-free counter-offer math.
 """
 
 from __future__ import annotations
@@ -12,12 +13,8 @@ from __future__ import annotations
 import logging
 import math
 import re
-from datetime import datetime
 from pathlib import Path
 from typing import Any
-
-import joblib
-import numpy as np
 
 from app.models.schemas import (
     AnalyzeResponse,
@@ -25,10 +22,12 @@ from app.models.schemas import (
     NegotiateResponse,
     RiskItem,
 )
+from app.services.live_mandi_service import live_mandi_service
+from app.services.price_engine import RuntimePriceEngine
 
 logger = logging.getLogger(__name__)
 
-ARTIFACT_PATH = Path(__file__).resolve().parent.parent / "artifacts" / "crop_price_bundle.joblib"
+BUNDLE_PATH = Path(__file__).resolve().parent.parent / "artifacts" / "price_bundle.joblib"
 
 STATE_ALIASES: dict[str, str] = {
     "up": "Uttar Pradesh",
@@ -47,8 +46,110 @@ STATE_ALIASES: dict[str, str] = {
     "orissa": "Odisha",
 }
 
+CROP_ALIASES: dict[str, str] = {
+    "wheat": "Wheat",
+    "gehun": "Wheat",
+    "gehu": "Wheat",
+    "kanak": "Wheat",
+    "rice": "Rice",
+    "chawal": "Rice",
+    "paddy": "Paddy (Common)",
+    "dhan": "Paddy (Common)",
+    "basmati": "Paddy (Basmati)",
+    "onion": "Onion",
+    "pyaz": "Onion",
+    "pyaj": "Onion",
+    "kanda": "Onion",
+    "tomato": "Tomato",
+    "tamatar": "Tomato",
+    "potato": "Potato",
+    "aloo": "Potato",
+    "alu": "Potato",
+    "mustard": "Mustard",
+    "sarson": "Mustard",
+    "arhar": "Arhar (Tur/Red Gram)(Whole)",
+    "tur": "Arhar (Tur/Red Gram)(Whole)",
+    "toor": "Arhar (Tur/Red Gram)(Whole)",
+    "tur dal": "Arhar Dal (Tur Dal)",
+    "arhar dal": "Arhar Dal (Tur Dal)",
+    "chana": "Bengal Gram (Gram)(Whole)",
+    "gram": "Bengal Gram (Gram)(Whole)",
+    "chana dal": "Bengal Gram Dal (Chana Dal)",
+    "chickpea": "Kabuli Chana (Chickpeas-White)",
+    "kabuli chana": "Kabuli Chana (Chickpeas-White)",
+    "green chilli": "Green Chilli",
+    "chilli": "Green Chilli",
+    "mirch": "Green Chilli",
+    "hari mirch": "Green Chilli",
+    "lal mirch": "Dry Chillies",
+    "dry chilli": "Dry Chillies",
+    "garlic": "Garlic",
+    "lahsun": "Garlic",
+    "ginger": "Ginger (Green)",
+    "adrak": "Ginger (Green)",
+    "cabbage": "Cabbage",
+    "patta gobhi": "Cabbage",
+    "band gobhi": "Cabbage",
+    "cauliflower": "Cauliflower",
+    "phool gobhi": "Cauliflower",
+    "gobhi": "Cauliflower",
+    "brinjal": "Brinjal",
+    "baingan": "Brinjal",
+    "eggplant": "Brinjal",
+    "bhindi": "Bhindi (Ladies Finger)",
+    "okra": "Bhindi (Ladies Finger)",
+    "ladies finger": "Bhindi (Ladies Finger)",
+    "lady finger": "Bhindi (Ladies Finger)",
+    "cotton": "Cotton",
+    "kapas": "Cotton",
+    "soybean": "Soyabean",
+    "soyabean": "Soyabean",
+    "soya": "Soyabean",
+    "maize": "Maize",
+    "corn": "Maize",
+    "makka": "Maize",
+    "bhutta": "Maize",
+    "sugarcane": "Sugarcane",
+    "ganna": "Sugarcane",
+    "turmeric": "Turmeric",
+    "haldi": "Turmeric",
+    "banana": "Banana",
+    "kela": "Banana",
+    "apple": "Apple",
+    "seb": "Apple",
+    "mango": "Mango",
+    "aam": "Mango",
+    "coconut": "Coconut",
+    "nariyal": "Coconut",
+    "bajra": "Bajra (Pearl Millet/Cumbu)",
+    "pearl millet": "Bajra (Pearl Millet/Cumbu)",
+    "peas": "Peas Wet",
+    "matar": "Peas Wet",
+    "green peas": "Green Peas",
+    "carrot": "Carrot",
+    "gajar": "Carrot",
+    "groundnut": "Groundnut",
+    "moongfali": "Groundnut",
+    "mungfali": "Groundnut",
+    "capsicum": "Capsicum",
+    "shimla mirch": "Capsicum",
+    "pumpkin": "Pumpkin",
+    "kaddu": "Pumpkin",
+    "cucumber": "Cucumbar (Kheera)",
+    "kheera": "Cucumbar (Kheera)",
+    "bitter gourd": "Bitter gourd",
+    "karela": "Bitter gourd",
+    "bottle gourd": "Bottle gourd",
+    "lauki": "Bottle gourd",
+    "radish": "Raddish",
+    "mooli": "Raddish",
+    "lemon": "Lemon",
+    "nimbu": "Lemon",
+    "coriander": "Coriander (Leaves)",
+    "dhaniya": "Coriander (Leaves)",
+}
+
 # Official Government of India MSP (INR per quintal) for 2026-27 marketing seasons
-# Sources: PIB / DESAGRI (Rabi 2026-27 & Kharif 2026-27)
 CROP_MSP_QUINTAL: dict[str, float] = {
     "Wheat": 2585.0,
     "Paddy (Common)": 2441.0,
@@ -64,11 +165,11 @@ CROP_MSP_QUINTAL: dict[str, float] = {
 
 
 class MarketPriceService:
-    """Predicts fair crop prices and market trends from trained Agmarknet data."""
+    """Predicts fair crop prices using PriceEngine v2 + optional live data.gov.in feed."""
 
-    def __init__(self, bundle_path: Path = ARTIFACT_PATH) -> None:
+    def __init__(self, bundle_path: Path = BUNDLE_PATH) -> None:
         self.bundle_path = bundle_path
-        self.bundle: dict[str, Any] | None = None
+        self.engine: RuntimePriceEngine | None = None
         self._sorted_aliases: list[tuple[str, str]] = []
         self._sorted_states: list[tuple[str, str]] = []
         self._sorted_districts: list[tuple[str, list[str]]] = []
@@ -76,23 +177,31 @@ class MarketPriceService:
 
     def _load(self) -> None:
         if not self.bundle_path.exists():
-            logger.warning("Crop price bundle not found at %s; running without ML price model.", self.bundle_path)
+            logger.warning("Price bundle not found at %s; market model inactive.", self.bundle_path)
             return
         try:
-            self.bundle = joblib.load(self.bundle_path)
-            aliases = self.bundle.get("aliases", {})
-            # Longest match first prevents partial hits (e.g. "tur dal" before "tur")
+            self.engine = RuntimePriceEngine.load(self.bundle_path)
+            commodities = self.engine.names.get("Commodity", [])
+            aliases = dict(CROP_ALIASES)
+            for comm in commodities:
+                low = comm.lower()
+                aliases.setdefault(low, comm)
+                base = low.split("(")[0].strip()
+                if base:
+                    aliases.setdefault(base, comm)
             self._sorted_aliases = sorted(
                 ((k.lower(), v) for k, v in aliases.items() if len(k) >= 3),
                 key=lambda x: len(x[0]),
                 reverse=True,
             )
-            state_map = {s.lower(): s for s in self.bundle.get("states", [])}
+
+            states = self.engine.names.get("State", [])
+            state_map = {s.lower(): s for s in states}
             state_map.update({k.lower(): v for k, v in STATE_ALIASES.items()})
             self._sorted_states = sorted(state_map.items(), key=lambda x: len(x[0]), reverse=True)
 
             dist_to_states: dict[str, list[str]] = {}
-            for st, dists in self.bundle.get("districts_by_state", {}).items():
+            for st, dists in self.engine.names.get("districts_by_state", {}).items():
                 for d in dists:
                     d_low = d.strip().lower()
                     if len(d_low) >= 4:
@@ -100,28 +209,34 @@ class MarketPriceService:
             self._sorted_districts = sorted(dist_to_states.items(), key=lambda x: len(x[0]), reverse=True)
 
             logger.info(
-                "Loaded crop price bundle (%d commodities, %d states, MAE=Rs %.2f/qtl)",
-                len(self.bundle.get("commodities", [])),
-                len(self.bundle.get("states", [])),
-                self.bundle.get("metrics", {}).get("mae_quintal", 0.0),
+                "Loaded PriceEngine v2 (%d commodities, %d states, data_through=%s, live_api=%s)",
+                len(commodities),
+                len(states),
+                self.engine.meta.get("data_through", "unknown"),
+                live_mandi_service.is_enabled,
             )
         except Exception as exc:
-            logger.error("Failed to load crop price bundle: %s", exc)
-            self.bundle = None
+            logger.error("Failed to load PriceEngine v2 bundle: %s", exc)
+            self.engine = None
 
     @property
     def is_ready(self) -> bool:
-        return self.bundle is not None
+        return self.engine is not None
 
     def get_metadata(self) -> dict[str, Any]:
-        if not self.bundle:
+        if not self.engine:
             return {"ready": False}
+        commodities = self.engine.names.get("Commodity", [])
+        states = self.engine.names.get("State", [])
         return {
             "ready": True,
-            "commodities_count": len(self.bundle.get("commodities", [])),
-            "states_count": len(self.bundle.get("states", [])),
-            "metrics": self.bundle.get("metrics", {}),
-            "sample_commodities": self.bundle.get("commodities", [])[:20],
+            "engine_version": "v2",
+            "live_mandi_api_enabled": live_mandi_service.is_enabled,
+            "data_through": self.engine.meta.get("data_through"),
+            "built_rows": self.engine.meta.get("built_rows"),
+            "commodities_count": len(commodities),
+            "states_count": len(states),
+            "sample_commodities": commodities[:20],
         }
 
     def extract_entities(self, text: str) -> dict[str, Any]:
@@ -143,21 +258,20 @@ class MarketPriceService:
                 break
 
         district = None
-        if self.bundle:
+        if self.engine:
+            dbs = self.engine.names.get("districts_by_state", {})
             if state:
-                for d in sorted(self.bundle.get("districts_by_state", {}).get(state, []), key=len, reverse=True):
+                for d in sorted(dbs.get(state, []), key=len, reverse=True):
                     if len(d) >= 4 and re.search(rf"\b{re.escape(d.lower())}\b", low):
                         district = d
                         break
             else:
-                # Resolve district even when user omitted the state name (e.g., "Narsinghpur" -> Madhya Pradesh)
                 for d_low, candidate_states in self._sorted_districts:
                     if re.search(rf"\b{re.escape(d_low)}\b", low):
                         district = d_low.title()
-                        state = self._pick_best_state_for_commodity(commodity, candidate_states)
+                        state = self._pick_best_state(commodity, candidate_states)
                         break
 
-        # Detect unit explicitly mentioned
         unit = None
         if re.search(r"(/|\bper\b)\s*(kg|kilo|kilogram)\b", low):
             unit = "per kg"
@@ -166,7 +280,6 @@ class MarketPriceService:
         elif re.search(r"(/|\bper\b)\s*(ton|tonne|mt)\b", low):
             unit = "per ton"
 
-        # Extract price number near currency or rate indicators
         offered_price = None
         price_patterns = [
             r"(?:rs\.?|inr|₹)\s*([0-9][0-9,]*(?:\.[0-9]+)?)",
@@ -184,13 +297,11 @@ class MarketPriceService:
                 except ValueError:
                     pass
 
-        # Extract quantity
         quantity = ""
         qm = re.search(r"(\d+(?:\.\d+)?)\s*(kg|kilo|quintal|qtl|ton|tonne|bags?)\b", low)
         if qm:
             quantity = f"{qm.group(1)} {qm.group(2)}"
 
-        # Payment delay / credit days
         payment_days = None
         pm = re.search(r"(\d+)\s*(?:day|days|din)\b", low)
         if pm:
@@ -201,7 +312,6 @@ class MarketPriceService:
         elif re.search(r"\b(credit|udhar|delayed payment|after delivery)\b", low):
             payment_days = 15
 
-        # Urgency detection
         urgency = "medium"
         if re.search(r"\b(urgent|immediately|today|perishable|spoil|rotting|jaldi|aaj hi)\b", low):
             urgency = "high"
@@ -219,19 +329,18 @@ class MarketPriceService:
             "urgency": urgency,
         }
 
-    def _pick_best_state_for_commodity(self, commodity: str | None, candidate_states: list[str]) -> str:
+    def _pick_best_state(self, commodity: str | None, candidate_states: list[str]) -> str:
         if not candidate_states:
             return ""
-        if len(candidate_states) == 1 or not commodity or not self.bundle:
+        if len(candidate_states) == 1 or not commodity or not self.engine:
             return candidate_states[0]
-        c_low = commodity.lower()
-        cs_stats = self.bundle.get("commodity_state_stats", {})
+        # Prefer the candidate state where the commodity has a fresh quote
         best_state = candidate_states[0]
-        best_count = -1
+        best_obs = -1
         for st in candidate_states:
-            cnt = cs_stats.get(f"{c_low}||{st.lower()}", {}).get("count", 0)
-            if cnt > best_count:
-                best_count = cnt
+            q = self.engine.quote(commodity, state=st)
+            if q.get("ok") and q.get("n_obs", 0) > best_obs:
+                best_obs = q["n_obs"]
                 best_state = st
         return best_state
 
@@ -240,6 +349,7 @@ class MarketPriceService:
         commodity: str,
         state: str | None = None,
         district: str | None = None,
+        market: str | None = None,
         variety: str = "Other",
         month: int | None = None,
         year: int | None = None,
@@ -248,68 +358,57 @@ class MarketPriceService:
         urgency: str = "medium",
         payment_days: int | None = None,
     ) -> dict[str, Any] | None:
-        """Compute fair mandi benchmark, MSP floor, bridge price, and seller counter-offer."""
-        if not self.bundle or not commodity:
+        """Compute fair mandi benchmark using live data.gov.in (if enabled) + PriceEngine v2 + MSP floor."""
+        if not self.engine or not commodity:
             return None
 
         canonical = self._resolve_commodity(commodity)
         if not canonical:
             return None
-
         canonical_state = self._resolve_state(state) if state else None
-        now = datetime.now()
-        m = month or now.month
-        y = year or max(2026, now.year)
 
-        c_low = canonical.lower()
-        s_low = canonical_state.lower() if canonical_state else None
-
-        # 1. Lookup hierarchical statistics
-        stats_entry = None
-        if s_low:
-            stats_entry = self.bundle["commodity_state_stats"].get(f"{c_low}||{s_low}")
-        if not stats_entry:
-            stats_entry = self.bundle["commodity_stats"].get(c_low)
-        if not stats_entry:
+        # 1. Offline tuned PriceEngine v2 quote (gives calibrated 80% halfwidth & 60d trend)
+        q = self.engine.quote(
+            commodity=canonical,
+            state=canonical_state,
+            district=district,
+            market=market,
+            variety=variety if variety != "Other" else None,
+        )
+        if not q.get("ok"):
+            # Retry without district/variety if narrow match didn't trigger
+            q = self.engine.quote(commodity=canonical, state=canonical_state)
+        if not q.get("ok"):
             return None
 
-        seasonal_anchor = None
-        if s_low:
-            seasonal_anchor = self.bundle["commodity_state_month"].get(f"{c_low}||{s_low}||{m}")
-        if not seasonal_anchor:
-            seasonal_anchor = self.bundle["commodity_month"].get(f"{c_low}||{m}")
+        modal_quintal = float(q["fair_price"])
+        p25_quintal = float(q["p25_price"])
+        p75_quintal = float(q["p75_price"])
+        range_lo_q = float(q["range_low"])
+        range_hi_q = float(q["range_high"])
+        sample_count = int(q["n_obs"])
+        source_tag = f"PriceEngine v2 ({q['source']})"
 
-        # 2. Run HistGradientBoostingRegressor prediction
-        ml_pred_quintal = None
-        try:
-            model = self.bundle["model"]
-            X_cat = np.array(
-                [[canonical, canonical_state or "", district or "", variety or "Other", f"{canonical}||{canonical_state or ''}"]],
-                dtype=object,
-            )
-            msin = math.sin(2.0 * math.pi * m / 12.0)
-            mcos = math.cos(2.0 * math.pi * m / 12.0)
-            X_in = np.hstack([X_cat, np.array([[msin, mcos, float(y)]], dtype=object)])
-            ml_pred_quintal = float(np.expm1(model.predict(X_in)[0]))
-            ml_pred_quintal = max(100.0, min(150000.0, ml_pred_quintal))
-        except Exception as exc:
-            logger.warning("ML regressor prediction failed, falling back to stats: %s", exc)
+        # 2. Live data.gov.in Agmarknet API overlay (when DATA_GOV_API_KEY is set)
+        live = live_mandi_service.quote_live(
+            commodity=canonical,
+            state=canonical_state,
+            district=q.get("district") or district,
+            market=market,
+            price_validator=self.engine.is_valid_price,
+        )
+        if live:
+            modal_quintal = live["modal_quintal"]
+            p25_quintal = live["p25_quintal"]
+            p75_quintal = live["p75_quintal"]
+            sample_count = live["n_obs"]
+            hw = max(0.05, math.log(max(range_hi_q, modal_quintal) / max(q["fair_price"], 1.0)))
+            range_lo_q = modal_quintal * math.exp(-hw)
+            range_hi_q = modal_quintal * math.exp(hw)
+            source_tag = f"data.gov.in live ({live['tier']}, {live['arrival_date'] or 'latest'})"
 
-        recent_med = float(stats_entry.get("recent_median") or stats_entry["median"])
-        components = [recent_med]
-        weights = [0.5]
-        if seasonal_anchor:
-            components.append(float(seasonal_anchor))
-            weights.append(0.25)
-        if ml_pred_quintal:
-            components.append(ml_pred_quintal)
-            weights.append(0.25)
-        modal_quintal = sum(c * w for c, w in zip(components, weights)) / sum(weights)
-
-        p25_quintal = float(stats_entry["p25"])
-        p75_quintal = float(stats_entry["p75"])
-        trend = stats_entry.get("trend", "stable")
-        trend_pct = float(stats_entry.get("trend_pct", 0.0))
+        trend = q["trend"]
+        trend_pct = float(q["trend_pct"])
 
         # Infer unit if user provided an offered price without an explicit unit
         resolved_unit = unit
@@ -328,12 +427,14 @@ class MarketPriceService:
         market_unit_price = modal_quintal / divisor
         p25_unit = p25_quintal / divisor
         p75_unit = p75_quintal / divisor
+        band_lo_unit = range_lo_q / divisor
+        band_hi_unit = range_hi_q / divisor
 
-        # Official Government MSP check
+        # Official 2026-27 Government MSP floor
         msp_quintal = CROP_MSP_QUINTAL.get(canonical)
         msp_unit = (msp_quintal / divisor) if msp_quintal else None
 
-        # Bridge price (middle-ground fair settlement), respecting MSP floor when available
+        # Bridge price (fair middle-ground settlement), protected by MSP floor
         if trend == "rising" and urgency != "high":
             bridge_price = market_unit_price * 1.02
         elif trend == "falling" or urgency == "high":
@@ -344,17 +445,8 @@ class MarketPriceService:
         if msp_unit is not None:
             bridge_price = max(bridge_price, msp_unit)
 
-        # Delayed credit risk premium (15+ days delayed payment adds financing risk for seller)
         credit_premium = 1.02 if (payment_days is not None and payment_days >= 15) else 1.0
-
-        # Seller's opening counter-offer is ALWAYS >= bridge_price (gives negotiation room)
-        if trend == "rising" and urgency != "high":
-            margin = 1.04
-        elif trend == "falling" or urgency == "high":
-            margin = 1.02
-        else:
-            margin = 1.03
-
+        margin = 1.04 if (trend == "rising" and urgency != "high") else (1.02 if (trend == "falling" or urgency == "high") else 1.03)
         opening_counter = bridge_price * margin * credit_premium
         if p75_unit > bridge_price:
             opening_counter = max(opening_counter, min(p75_unit, bridge_price * 1.06))
@@ -362,8 +454,12 @@ class MarketPriceService:
         if offered_price is not None and offered_price >= opening_counter:
             opening_counter = offered_price
 
-        fair_low = max(bridge_price * 0.98, msp_unit) if msp_unit is not None else min(bridge_price, max(p25_unit, market_unit_price * 0.94))
-        fair_high = max(opening_counter, bridge_price)
+        fair_low = (
+            max(bridge_price * 0.98, msp_unit)
+            if msp_unit is not None
+            else max(band_lo_unit, min(bridge_price, p25_unit))
+        )
+        fair_high = max(opening_counter, bridge_price, min(band_hi_unit, opening_counter * 1.05))
 
         diff_pct = None
         improvement_pct = None
@@ -376,8 +472,8 @@ class MarketPriceService:
 
         return {
             "commodity": canonical,
-            "state": canonical_state or "All India",
-            "district": district or "",
+            "state": q["state"],
+            "district": q.get("district") or (district or ""),
             "unit": resolved_unit,
             "market_price": round(market_unit_price, 2),
             "p25_price": round(p25_unit, 2),
@@ -395,47 +491,45 @@ class MarketPriceService:
             "trend_pct": trend_pct,
             "urgency": urgency,
             "payment_days": payment_days,
-            "sample_count": int(stats_entry["count"]),
-            "ml_pred_quintal": round(ml_pred_quintal, 2) if ml_pred_quintal else None,
+            "sample_count": sample_count,
+            "source_tag": source_tag,
             "modal_quintal": round(modal_quintal, 2),
         }
 
     def _resolve_commodity(self, name: str) -> str | None:
-        if not self.bundle or not name:
+        if not self.engine or not name:
             return None
         low = name.strip().lower()
-        aliases = self.bundle.get("aliases", {})
-        if low in aliases:
-            return aliases[low]
+        for alias, canonical in self._sorted_aliases:
+            if alias == low:
+                return canonical
         for alias, canonical in self._sorted_aliases:
             if alias in low or low in alias:
                 return canonical
-        return None
+        return self.engine._resolve("Commodity", name)
 
     def _resolve_state(self, name: str) -> str | None:
-        if not self.bundle or not name:
+        if not self.engine or not name:
             return None
         low = name.strip().lower()
         for s_alias, canonical in self._sorted_states:
             if s_alias == low or s_alias in low:
                 return canonical
-        return None
+        return self.engine._resolve("State", name)
 
     def get_known_locations(self) -> tuple[set[str], set[str]]:
-        """Return lowercase sets of known states and districts for hallucination checks."""
-        if not self.bundle:
+        if not self.engine:
             return set(), set()
-        states = {s.lower() for s in self.bundle.get("states", [])}
+        states = {str(s).lower() for s in self.engine.names.get("State", [])}
         districts = {
-            d.lower()
-            for dists in self.bundle.get("districts_by_state", {}).values()
+            str(d).lower()
+            for dists in self.engine.names.get("districts_by_state", {}).values()
             for d in dists
-            if len(d) >= 5
+            if len(str(d)) >= 5
         }
         return states, districts
 
     def format_prompt_context(self, analysis: dict[str, Any]) -> str:
-        """Format verified Agmarknet data into an LLM grounding block."""
         unit = analysis["unit"]
         loc = analysis["state"] + (f" ({analysis['district']})" if analysis["district"] else "")
         lines = [
@@ -449,7 +543,7 @@ class MarketPriceService:
             f"- Recommended Opening Counter-Offer: Rs {analysis['suggested_price']:,.2f} {unit}",
             f"- Fair Counter-Offer Range: Rs {analysis['fair_low']:,.2f} - Rs {analysis['fair_high']:,.2f} {unit}",
             f"- Market Trend (60d): {analysis['trend']} ({analysis['trend_pct']:+.1f}%)",
-            f"- Sample Support: {analysis['sample_count']:,} mandi records",
+            f"- Source: {analysis['source_tag']} ({analysis['sample_count']:,} observations)",
         ]
         if analysis.get("msp_price") is not None:
             lines.append(f"- Official 2026-27 Government MSP Floor: Rs {analysis['msp_price']:,.2f} {unit}")
@@ -463,7 +557,6 @@ class MarketPriceService:
         return "\n".join(lines)
 
     def build_fallback_analyze_response(self, text: str, analysis: dict[str, Any] | None) -> AnalyzeResponse:
-        """Deterministic fallback response grounded in Agmarknet, MSP floor, and practical mandi rules."""
         if not analysis:
             return AnalyzeResponse(
                 risk_score=50,
@@ -521,7 +614,7 @@ class MarketPriceService:
                     severity="high" if diff <= -12 else "medium",
                     description=(
                         f"Offered rate (Rs {analysis['offered_price']:,.2f} {unit}) is {abs(diff):.1f}% below the "
-                        f"{loc} Agmarknet modal benchmark (Rs {analysis['market_price']:,.2f} {unit})."
+                        f"{loc} Agmarknet benchmark (Rs {analysis['market_price']:,.2f} {unit})."
                     ),
                     clause_ref="Price Benchmark",
                 )
@@ -568,7 +661,7 @@ class MarketPriceService:
         imp_str = f"{analysis['improvement_pct']:+.2f}%" if analysis["improvement_pct"] is not None else ""
 
         reasoning = [
-            f"Agmarknet {loc} modal benchmark is Rs {analysis['market_price']:,.2f} {unit} (25th-75th pct spread: Rs {analysis['p25_price']:,.2f} - Rs {analysis['p75_price']:,.2f}) across {analysis['sample_count']:,} records.",
+            f"{analysis['source_tag']} benchmark for {loc} is Rs {analysis['market_price']:,.2f} {unit} (25th-75th pct spread: Rs {analysis['p25_price']:,.2f} - Rs {analysis['p75_price']:,.2f}).",
             f"Recent 60-day trend is {analysis['trend']} ({analysis['trend_pct']:+.1f}%); opening counter-offer is set at Rs {analysis['suggested_price']:,.2f} {unit} above the Rs {analysis['bridge_price']:,.2f} settlement target.",
         ]
         if analysis.get("msp_price") is not None:
@@ -587,7 +680,7 @@ class MarketPriceService:
             )
 
         summary = (
-            f"For {analysis['commodity']} in {loc}, the Agmarknet modal benchmark is Rs {analysis['market_price']:,.2f} {unit} "
+            f"For {analysis['commodity']} in {loc}, the {analysis['source_tag']} benchmark is Rs {analysis['market_price']:,.2f} {unit} "
             f"({analysis['trend']} trend, {analysis['trend_pct']:+.1f}%). "
             f"Open your counter-offer at Rs {analysis['suggested_price']:,.2f} {unit} to settle within the fair range of "
             f"Rs {analysis['fair_low']:,.2f} - Rs {analysis['fair_high']:,.2f} {unit} (bridge target: Rs {analysis['bridge_price']:,.2f})."
@@ -629,7 +722,7 @@ class MarketPriceService:
         )
         return NegotiateResponse(
             advice=(
-                f"For {analysis['commodity']} in {loc}, Agmarknet data shows a modal benchmark of Rs {analysis['market_price']:,.2f} {unit} "
+                f"For {analysis['commodity']} in {loc}, {analysis['source_tag']} shows a modal benchmark of Rs {analysis['market_price']:,.2f} {unit} "
                 f"(60-day trend: {analysis['trend']} {analysis['trend_pct']:+.1f}%).{msp_note} "
                 f"Open your counter-offer at Rs {analysis['suggested_price']:,.2f} {unit} and aim to settle near the "
                 f"bridge price of Rs {analysis['bridge_price']:,.2f} {unit} (fair range: Rs {analysis['fair_low']:,.2f} - Rs {analysis['fair_high']:,.2f})."
@@ -641,7 +734,7 @@ class MarketPriceService:
                 "Require same-day UPI/RTGS at delivery; delayed credit should require a higher per-quintal rate.",
             ],
             market_insights=(
-                f"{analysis['sample_count']:,} Agmarknet records | Spread (p25-p75): Rs {analysis['p25_price']:,.2f} - Rs {analysis['p75_price']:,.2f} {unit} | "
+                f"Source: {analysis['source_tag']} ({analysis['sample_count']:,} obs) | Spread (p25-p75): Rs {analysis['p25_price']:,.2f} - Rs {analysis['p75_price']:,.2f} {unit} | "
                 f"Trend: {analysis['trend']} ({analysis['trend_pct']:+.1f}%)."
             ),
             confidence="high",

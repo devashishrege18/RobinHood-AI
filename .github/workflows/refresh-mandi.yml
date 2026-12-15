@@ -1,0 +1,45 @@
+name: Nightly Mandi Price Refresh
+
+on:
+  schedule:
+    - cron: "30 2 * * *" # 08:00 AM IST daily
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  refresh-bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install pandas pyarrow numpy joblib requests
+
+      - name: Download recent Agmarknet parquet & fetch live data.gov.in updates
+        env:
+          DATA_GOV_API_KEY: ${{ secrets.DATA_GOV_API_KEY }}
+        run: |
+          if [ -z "$DATA_GOV_API_KEY" ]; then
+            echo "DATA_GOV_API_KEY secret not configured; skipping nightly refresh."
+            exit 0
+          fi
+          python -c "from backend.ml.fetch_datasets import download_file, FILES; download_file(*FILES[1])"
+          python backend/ml/refresh_live_bundle.py
+
+      - name: Commit updated price_bundle.joblib
+        run: |
+          if git diff --quiet backend/app/artifacts/price_bundle.joblib; then
+            echo "No bundle changes."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add backend/app/artifacts/price_bundle.joblib
+          git commit -m "chore(ml): nightly Agmarknet price bundle refresh"
+          git push
