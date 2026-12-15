@@ -1,8 +1,14 @@
 # Robin-Hood AI
 
-An open-source agricultural market intelligence and negotiation platform that bridges farmers, direct buyers, retailers, and small businesses.
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Live App](https://img.shields.io/badge/Frontend-Vercel-black)](https://robin-hood-ai.vercel.app)
+[![Backend API](https://img.shields.io/badge/API-Render-46E3B7)](https://robinhood-ai-backend.onrender.com/docs)
+[![Model Weights](https://img.shields.io/badge/HuggingFace-Qwen2.5--1.5B--QLoRA-yellow)](https://huggingface.co/DevashishEncodes/robinhood-negotiator-qwen2.5-1.5b)
+[![Nightly Mandi Refresh](https://img.shields.io/badge/Data-Agmarknet%20%2B%20data.gov.in-blue)](.github/workflows/refresh-mandi.yml)
 
-Robin-Hood AI pairs a locally trained Indian mandi price prediction model (built on 6.28 million Agmarknet records) with a custom QLoRA fine-tuned `Qwen2.5-1.5B` negotiation mediator. It analyzes voice transcripts, text queries, and uploaded deal documents to surface contract risks, verify offered rates against regional market benchmarks, and generate actionable English and Hinglish counter-offer strategies without relying on proprietary third-party LLM APIs.
+An open-source agricultural market intelligence and negotiation platform that bridges farmers, direct buyers, retailers, and small businesses across India.
+
+Robin-Hood AI combines **PriceEngine v2** (an out-of-time validated Agmarknet pricing engine with **97.30% median accuracy / `R^2 = 0.950` at 1-day lag**), a **real-time `data.gov.in` Agmarknet API overlay**, **2026-27 Government MSP floors**, and a custom **QLoRA fine-tuned `Qwen2.5-1.5B` negotiation mediator** with an LLM contradiction sanitizer—running with zero proprietary LLM API dependencies.
 
 ---
 
@@ -13,6 +19,7 @@ Robin-Hood AI pairs a locally trained Indian mandi price prediction model (built
 | Frontend Web App | Vercel | https://robin-hood-ai.vercel.app |
 | Backend API | Render | https://robinhood-ai-backend.onrender.com |
 | Interactive API Docs | Render (Swagger UI) | https://robinhood-ai-backend.onrender.com/docs |
+| Market Engine Status | Render (`GET /api/market-stats`) | https://robinhood-ai-backend.onrender.com/api/market-stats |
 | Fine-Tuned LLM Endpoint | Modal Serverless | Deployed via `backend/ml/modal_serve.py` |
 | Model Weights & GGUF | Hugging Face Hub | https://huggingface.co/DevashishEncodes/robinhood-negotiator-qwen2.5-1.5b |
 
@@ -20,77 +27,59 @@ Robin-Hood AI pairs a locally trained Indian mandi price prediction model (built
 
 ## System Architecture
 
-Robin-Hood AI uses a two-model hybrid architecture so the language model never hallucinates crop prices:
+Robin-Hood AI separates **price truth** from **language generation** so the language model never invents mandi rates or contradicts market direction:
 
-```text
-User (Browser — Voice / Text / Document Upload)
-  |
-  v
-Frontend (Vercel — React, Vite, TailwindCSS)
-  |  HTTPS JSON
-  v
-Backend API (Render — FastAPI)
-  |
-  |-- 1. MarketPriceService (backend/app/services/market_price_service.py)
-  |        - Extracts crop, state, district, quantity, urgency, offered price
-  |        - Runs HistGradientBoostingRegressor + Agmarknet lookup tables
-  |        - Computes fair modal price, bargaining band, 60-day trend, counter-offer
-  |
-  |-- 2. LLM Router (backend/app/services/llm_service.py)
-           - openai_compatible -> Modal / llama-cpp-python (Qwen2.5-1.5B Q4_K_M)
-           - ollama            -> Local desktop inference (robinhood-negotiator)
-           - local_only        -> Deterministic Agmarknet + rule-based fallback
-           - gemini            -> Optional Google Gemini fallback (if configured)
+```mermaid
+flowchart LR
+    U["User (Voice / Text / Document)"] --> FE["Frontend (Vercel: React + Vite)"]
+    FE -->|"HTTPS JSON"| API["FastAPI Backend (Render)"]
+    API --> MP["MarketPriceService"]
+    MP -->|"1. Live Lookup (6h cache)"| DG["data.gov.in Agmarknet API"]
+    MP -->|"2. Fallback + Bounds + Trends"| PE["PriceEngine v2 (price_bundle.joblib, <1ms)"]
+    MP -->|"3. MSP Floors & Rules"| GD["2026-27 MSP + Credit Risk"]
+    GD -->|"Grounded Context"| LLM["LLM Router (llm_service.py)"]
+    LLM -->|"openai_compatible"| MD["Modal QLoRA (Qwen2.5-1.5B)"]
+    LLM -->|"ollama / local_only"| LOC["Local Ollama / Deterministic"]
+    MD --> SAN["Contradiction Guard (_has_contradiction)"]
+    SAN --> API
 ```
 
-Before returning any response to the client, the backend deterministically anchors `market_comparison`, `suggested_price`, and `improvement_pct` to the Agmarknet model output.
+Every response passes through `_has_contradiction` and deterministic anchoring in `backend/app/services/llm_service.py` so hallucinated prices, mismatched mandi names, or inverted trends are rejected before reaching the client.
 
 ---
 
 ## Models and Benchmarks
 
-Detailed charts and methodology are also archived in `RobinHood_AI_Model_Report.pdf`.
+Detailed training curves and architecture notes are archived in [RobinHood_AI_Model_Report.pdf](RobinHood_AI_Model_Report.pdf).
 
-### 1. Crop and Mandi Fair-Price Model (`crop_price_bundle.joblib`, 0.59 MB)
+### 1. PriceEngine v2 (`price_bundle.joblib`, 5.54 MB) + Live `data.gov.in` Overlay
 
-- **Source Dataset:** `Devapriyaraja/mandi-india-daily-prices-2001-2026` (2025 + 2026 Agmarknet daily records)
-- **Dataset Scale:** 6,409,914 raw rows cleaned to **6,280,461 rows** (`2025-01-01` to `2026-04-21`) across **334 commodities**, **31 states/UTs**, and **542 districts** (2026)
-- **Algorithm:** `HistGradientBoostingRegressor` with `TargetEncoder` (Commodity, State, District, Variety, `Commodity||State` interaction, cyclic Month sin/cos, Year; target `log1p(Modal_Price)`) blended with hierarchical Agmarknet lookup medians and 60-day trend calculations
-- **Validation Split:** 350,000 training records (prior to `2026-03-01`) evaluated on 80,000 chronological holdout records (`2026-03-01` to `2026-04-21`)
+- **Runtime Footprint:** Pure `numpy` + `joblib` (`< 1 ms` per quote, **zero `pandas` or `scikit-learn`** in production).
+- **Scale:** Built from **1,159,412 cleaned Agmarknet rows** (`2025-10-01` to `2026-04-21`) covering **332 commodities** and **31 states/UTs** (`0.50%` extreme typos rejected via `6x` commodity-state bounds).
+- **Fallback Ladder (tuned on validation window):** `L0:fresh` (mandi+variety <=14d) -> `L1:fresh` (mandi <=14d) -> `L0:stale` -> `L1:stale` -> `L2:fresh` / `L3:fresh` (district) -> `L4..L6` (state/national), using a 3-day rolling median anchor and calibrated 80% uncertainty bands.
+- **Live Overlay:** When `DATA_GOV_API_KEY` is configured, `live_mandi_service.py` queries resource `9ef84268-d588-465a-a308-a864a43d0070` (6-hour TTL cache), filters bad entries against `PriceEngine v2`'s `6x` typo bounds, and pairs live quotes with 30/60-day historical trends.
 
-#### Overall Holdout Accuracy (`n = 80,000`)
+#### Leakage-Free Out-of-Time Evaluation (`tune_pricing.py`)
 
-| Model Variant | R^2 | MAE (INR/qtl) | Median AE (INR/qtl) | Mean Accuracy (100 - MAPE) | Median Accuracy (100 - MdAPE) | Within +/-20% | Within +/-30% |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| Standalone ML Regressor (strict future holdout) | 0.7940 | 988.01 | 528.97 | 75.96% | 82.47% | 55.5% | 72.4% |
-| Full Hybrid Service (Agmarknet Stats + ML) | 0.8800 | 817.04 | 453.53 | 79.04% | 85.40% | 61.9% | 77.1% |
+Evaluated strictly chronologically on unseen test records (`2026-03-01` to `2026-04-21`), after learning typo bounds (`< 2026-01-18`) and tuning ladder/bands (`2026-01-18` to `2026-02-28`):
 
-Note: The standalone regressor was strictly trained on records prior to `2026-03-01`. The Full Hybrid Service blends that regressor with hierarchical lookup statistics aggregated across the full `2025-01-01` to `2026-04-21` window.
+| Horizon | Test Samples | `R^2` | Median Accuracy (`100 - MdAPE`) | Within +/-10% | Within +/-20% | 80% Band Coverage (Median Width) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`h = 1` day** (live API / nightly target) | 59,986 | **0.950** | **97.30%** | **71.58%** | **86.65%** | **80.2%** (27%) |
+| **`h = 7` days** (weekly fallback) | 59,976 | **0.915** | **93.75%** | **61.73%** | **80.46%** | **80.6%** (37%) |
 
-#### Per-Crop Accuracy Breakdown (Hybrid Service on 2026 Holdout)
-
-| Commodity | Test Samples | MAE (INR/qtl) | Median % Error | Median Accuracy | Within +/-20% |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| Cotton | 353 | 437 | 4.8% | 95.2% | 97.7% |
-| Mustard | 1,251 | 369 | 4.9% | 95.1% | 99.7% |
-| Wheat | 3,560 | 132 | 5.1% | 94.9% | 99.3% |
-| Maize | 986 | 198 | 10.2% | 89.8% | 85.3% |
-| Paddy (Common) | 1,227 | 363 | 10.5% | 89.5% | 73.8% |
-| Onion | 2,734 | 395 | 17.7% | 82.3% | 55.0% |
-| Tomato | 2,608 | 390 | 18.8% | 81.2% | 51.8% |
-| Potato | 2,649 | 337 | 19.9% | 80.1% | 50.7% |
+*Note: `h = 1` and `h = 7` metrics measure out-of-time historical replay (`AsOf = Date - h`) on Agmarknet records. Prospective accuracy logging for live `data.gov.in` calls is an open contribution area.*
 
 ### 2. Negotiation Mediator LLM (`Qwen2.5-1.5B-Instruct` QLoRA)
 
 - **Base Model:** `unsloth/Qwen2.5-1.5B-Instruct-bnb-4bit` (1,562,179,072 parameters)
 - **LoRA Configuration:** `r = 16`, `lora_alpha = 16`, 18,464,768 trainable parameters (1.18% of base weights)
-- **SFT Dataset:** 10,000 structured ChatML JSON examples (9,500 train / 500 eval) generated from `StackOverflowed512/indian-farmer-negotiation-data` (5,000 deals across 30 crops and 18 states)
-- **Training Run:** Tesla T4 GPU, 2 epochs (1,188 steps), effective batch size 16, runtime 4,948.15s, Step 100 validation loss `0.1155`, final training loss `0.1365`
+- **SFT Dataset:** 10,000 structured ChatML JSON examples (9,500 train / 500 eval) generated from `StackOverflowed512/indian-farmer-negotiation-data`
+- **Training Run:** Tesla T4 GPU, 2 epochs (1,188 steps), Step 100 validation loss `0.1155`, final training loss `0.1365`
 - **Exported Artifact:** `Qwen2.5-1.5B-Instruct.Q4_K_M.gguf` (986 MB)
-- **CPU Inference Benchmark (Ollama Q4_K_M on Intel i5-1135G7, n = 16 unseen samples):**
+- **CPU Inference Benchmark (Ollama Q4_K_M on Intel i5-1135G7, `n = 16` unseen samples):**
   - Valid JSON generation rate: **93.8%** (15/16)
   - Average CPU latency: **12.42s per turn**
-  - Verified end-to-end on `POST /api/analyze` and `POST /api/negotiate` with `CONTRACT_ANALYSIS_PROMPT` schema grounding
 
 ---
 
@@ -101,47 +90,57 @@ robinhood-ai/
 ├── LICENSE
 ├── README.md
 ├── RobinHood_AI_Model_Report.pdf
-├── frontend/                              # React + Vite + TailwindCSS web client
+├── .github/workflows/
+│   └── refresh-mandi.yml                   # Nightly Agmarknet + data.gov.in bundle rebuild
+├── frontend/                               # React + Vite + TailwindCSS web client
 │   ├── public/
 │   │   ├── logo.png
 │   │   └── logo-avatar.png
 │   └── src/
-│       ├── components/                    # VoiceMic, FileUpload, RiskGauge, ContractAnalysis, NegotiationStrategy
-│       ├── hooks/                         # useAnalysis (with cold-start retry handling)
-│       ├── pages/                         # HomePage (6-language animated prompts), NegotiatePage, AboutPage
-│       └── services/                      # Axios API client
-└── backend/                               # FastAPI backend + ML pipeline
+│       ├── components/                     # VoiceMic, FileUpload, RiskGauge, ContractAnalysis, NegotiationStrategy
+│       ├── hooks/                          # useAnalysis (cold-start retry handling)
+│       ├── pages/                          # HomePage (6-language animated prompts), NegotiatePage, AboutPage
+│       └── services/                       # Axios API client
+└── backend/                                # FastAPI backend + ML pipeline
     ├── .env.example
-    ├── requirements.txt
+    ├── requirements.txt                    # Lightweight runtime (zero pandas/sklearn)
     ├── app/
-    │   ├── main.py                        # FastAPI entrypoint and CORS configuration
-    │   ├── config.py                      # Environment-driven LLM & model configuration
+    │   ├── main.py                         # FastAPI entrypoint and CORS configuration
+    │   ├── config.py                       # Environment-driven LLM, PriceEngine, and data.gov.in config
     │   ├── artifacts/
-    │   │   └── crop_price_bundle.joblib   # Trained Agmarknet regressor + lookup bundle (0.59 MB)
+    │   │   └── price_bundle.joblib         # PriceEngine v2 runtime bundle (5.54 MB)
     │   ├── models/
-    │   │   └── schemas.py                 # Pydantic request/response contracts
+    │   │   └── schemas.py                  # Pydantic request/response contracts
     │   ├── prompts/
-    │   │   └── negotiation.py             # Role-aware prompt templates (farmer, customer, buyer, retailer, SMB)
+    │   │   └── negotiation.py              # Role-aware prompt templates
     │   ├── routers/
-    │   │   └── negotiate.py               # /api/analyze, /api/negotiate, /api/crop-analysis, /api/market-stats, /api/health
+    │   │   └── negotiate.py                # /api/analyze, /api/negotiate, /api/crop-analysis, /api/market-stats, /api/health
     │   └── services/
-    │       ├── market_price_service.py    # Entity extraction, Agmarknet ML inference, deterministic fallback
-    │       ├── llm_service.py             # Provider router (openai_compatible, ollama, gemini, local_only, auto)
-    │       └── gemini_service.py          # Backward-compatible shim
+    │       ├── price_engine.py             # Pure-NumPy RuntimePriceEngine (v2)
+    │       ├── live_mandi_service.py       # data.gov.in Agmarknet API client + 6h cache
+    │       ├── market_price_service.py     # Entity extraction, live overlay, MSP floors, counter-offer math
+    │       ├── llm_service.py              # Provider router + _has_contradiction guard
+    │       └── gemini_service.py           # Backward-compatible shim
     └── ml/
-        ├── fetch_datasets.py              # Streams Agmarknet parquet & negotiation JSONL from Hugging Face
-        ├── prepare_training_data.py       # Cleans 6.4M+ rows and builds hierarchical lookup stats + train/test split
-        ├── train_crop_price_model.py      # Trains HistGradientBoostingRegressor and exports crop_price_bundle.joblib
+        ├── fetch_datasets.py               # Streams Agmarknet parquet & negotiation JSONL from Hugging Face
+        ├── robinhood_pricing.py            # Builds & backtests PriceEngine v2 bundles
+        ├── refresh_live_bundle.py          # Appends daily data.gov.in records & rebuilds price_bundle.joblib
+        ├── tune_pricing.py                 # Validation-only tuning of window, freshness, and ladder order
+        ├── eval_leakage_free.py            # Leakage-free evaluation harness
+        ├── eval_delta_model.py             # Horizon-based delta evaluation harness
         ├── build_negotiation_sft_dataset.py # Generates 10,000 ChatML SFT training pairs
         ├── train_negotiation_lora_colab.ipynb # Unsloth QLoRA training & GGUF export notebook
-        ├── Modelfile                      # Ollama model definition for Qwen2.5-1.5B Q4_K_M
-        ├── modal_serve.py                 # Modal serverless OpenAI-compatible inference deployment
-        └── upload_to_hf.py                # Hugging Face Hub uploader for GGUF artifacts
+        ├── Modelfile                       # Ollama model definition for Qwen2.5-1.5B Q4_K_M
+        ├── modal_serve.py                  # Modal serverless OpenAI-compatible inference deployment
+        └── upload_to_hf.py                 # Hugging Face Hub uploader for GGUF artifacts
 ```
 
 ---
 
 ## Local Development Setup
+
+<details>
+<summary>Expand backend, frontend, and local Ollama setup commands</summary>
 
 ### Prerequisites
 
@@ -163,11 +162,6 @@ source venv/bin/activate
 
 pip install -r requirements.txt
 cp .env.example .env
-```
-
-Start the FastAPI server:
-
-```bash
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
@@ -199,32 +193,41 @@ LLM_PROVIDER=ollama
 OLLAMA_BASE_URL=http://localhost:11434
 OLLAMA_MODEL=robinhood-negotiator
 ENABLE_MARKET_MODEL=true
+DATA_GOV_API_KEY=your_data_gov_in_key
 ```
+
+</details>
 
 ---
 
-## Retraining Pipeline
+## Retraining and Nightly Refresh
 
-To refresh the crop pricing model or rebuild the negotiation SFT dataset from scratch:
+<details>
+<summary>Expand PriceEngine v2 rebuild, tuning, and SFT commands</summary>
 
 ```bash
-# Install offline data prep dependencies if not in runtime venv
+# Install offline ML/data dependencies (not needed in Render production)
 pip install pandas pyarrow
 
 # 1. Download raw datasets into backend/ml/data/raw/
 python backend/ml/fetch_datasets.py
 
-# 2. Aggregate Agmarknet stats and build temporal train/test arrays
-python backend/ml/prepare_training_data.py
+# 2. (Optional) Re-tune ladder order and windows on validation split
+python backend/ml/tune_pricing.py --data "backend/ml/data/raw/mandi_daily_*.parquet" --horizons 1,7
 
-# 3. Train HistGradientBoostingRegressor and export crop_price_bundle.joblib
-python backend/ml/train_crop_price_model.py
+# 3. Build PriceEngine v2 bundle
+python backend/ml/robinhood_pricing.py build --data "backend/ml/data/raw/mandi_daily_*.parquet" --start 2025-10-01 --keep-days 90 --out backend/app/artifacts/price_bundle.joblib
 
-# 4. Generate 10,000 ChatML SFT examples for QLoRA fine-tuning
+# 4. Fetch latest data.gov.in rows and rebuild bundle
+python backend/ml/refresh_live_bundle.py
+
+# 5. Generate 10,000 ChatML SFT examples for QLoRA fine-tuning
 python backend/ml/build_negotiation_sft_dataset.py
 ```
 
-For LLM fine-tuning, open `backend/ml/train_negotiation_lora_colab.ipynb` in Google Colab with a T4 GPU runtime.
+For automated nightly refreshes, `.github/workflows/refresh-mandi.yml` runs daily at `02:30 UTC` (`08:00 IST`) when the `DATA_GOV_API_KEY` repository secret is set.
+
+</details>
 
 ---
 
@@ -248,9 +251,10 @@ CUSTOM_LLM_BASE_URL=https://<your-modal-endpoint>.modal.run/v1
 CUSTOM_LLM_API_KEY=none
 CUSTOM_LLM_MODEL=robinhood-negotiator
 ENABLE_MARKET_MODEL=true
+DATA_GOV_API_KEY=<your-data-gov-in-api-key>
 ```
 
-To run Render with zero external LLM servers at $0/month, set `LLM_PROVIDER=local_only` to serve strictly from `crop_price_bundle.joblib` and the deterministic negotiation engine.
+To run Render with zero external LLM servers at $0/month, set `LLM_PROVIDER=local_only` to serve strictly from `PriceEngine v2` (`price_bundle.joblib`), `data.gov.in` live quotes, and the deterministic negotiation engine.
 
 ### Frontend (Vercel)
 
@@ -260,49 +264,19 @@ Deploy `frontend/` on Vercel and set `VITE_API_URL` to your Render backend URL.
 
 ## API Reference
 
-### `POST /api/analyze`
-
-Analyze a voice transcript, text query, or uploaded contract document.
-
-```json
-{
-  "text": "I am a farmer in Madhya Pradesh selling 40 quintal wheat. Buyer offered Rs 2150 per quintal with 45 days payment.",
-  "file_content": "",
-  "file_name": "",
-  "language": "en"
-}
-```
-
-### `POST /api/negotiate`
-
-Structured negotiation endpoint supporting `farmer`, `customer`, `buyer`, `retailer`, and `small_business` roles.
-
-### `POST /api/crop-analysis`
-
-Direct Agmarknet ML benchmark lookup with zero LLM latency.
-
-```json
-{
-  "commodity": "Wheat",
-  "state": "Madhya Pradesh",
-  "offered_price": 2150,
-  "urgency": "medium"
-}
-```
-
-### `GET /api/market-stats`
-
-Returns loaded pricing model metrics, supported commodity count, and state coverage.
-
-### `GET /api/health`
-
-Returns service health, `market_model_ready` status, and active `llm_provider`.
+| Endpoint | Method | Purpose |
+| :--- | :---: | :--- |
+| `/api/analyze` | `POST` | Analyze voice transcript, text deal, or uploaded contract document |
+| `/api/negotiate` | `POST` | Structured multi-role negotiation advice (`farmer`, `customer`, `buyer`, `retailer`, `small_business`) |
+| `/api/crop-analysis` | `POST` | Direct Agmarknet + live `data.gov.in` benchmark & bridge-price lookup (zero LLM latency) |
+| `/api/market-stats` | `GET` | Returns `PriceEngine v2` status, `live_mandi_api_enabled`, commodity/state counts |
+| `/api/health` | `GET` | Service health check (`market_model_ready` and active `llm_provider`) |
 
 ---
 
 ## Contributing
 
-Contributions are open and welcome across backend ML, NLP fine-tuning, frontend UX, and regional agricultural data coverage.
+Contributions are open and welcome across backend ML, agricultural domain logic, NLP fine-tuning, and frontend UX.
 
 ### How to Contribute
 
@@ -311,18 +285,24 @@ Contributions are open and welcome across backend ML, NLP fine-tuning, frontend 
    ```bash
    git checkout -b feat/your-feature-name
    ```
-3. Make your changes and verify locally:
-   - Backend changes: run FastAPI endpoints against `/api/health`, `/api/crop-analysis`, and `/api/analyze`.
-   - ML changes: ensure `backend/ml/data/` and `*.gguf` files remain excluded by `.gitignore`.
-   - Frontend changes: verify `npm run build` completes without errors.
-4. Commit with clear, descriptive messages and open a Pull Request against `main`.
+3. Verify your changes locally:
+   - Backend: test `/api/health`, `/api/market-stats`, `/api/crop-analysis`, and `/api/analyze`.
+   - ML: keep `backend/ml/data/` and `*.gguf` excluded via `.gitignore`.
+   - Frontend: verify `npm run build` completes without errors.
+4. Open a Pull Request against `main` with a clear description.
 
-### Areas Where Contributions Are Especially Helpful
+### Open Contribution Roadmap
 
-- Expanding Hindi and regional crop aliases in `backend/ml/train_crop_price_model.py` (Tamil, Telugu, Bengali, Marathi, Punjabi, Kannada, Gujarati).
-- Integrating live daily mandi feeds (e.g., Agmarknet / data.gov.in API sync).
-- Adding multi-turn farmer-customer negotiation room UI flows and regional voice support.
-- Expanding automated test coverage and evaluation benchmarks.
+- **Good First Issues:**
+  - Expand regional crop and mandi aliases in `backend/app/services/market_price_service.py` (Marathi, Telugu, Tamil, Kannada, Gujarati, Punjabi, Bengali).
+  - Add automated `pytest` CI checks covering `/api/analyze`, `/api/crop-analysis`, `/api/negotiate`, and `LiveMandiService`.
+- **Agri-Domain & Backend:**
+  - Make the MSP guard procurement-aware (factoring in active Kharif/Rabi procurement windows, state agency presence, and FAQ vs. high-moisture lots).
+  - Add a net-realization calculator (transport cost, APMC mandi cess, commission, and moisture/quality deductions).
+  - Add prospective accuracy logging comparing live `data.gov.in` quotes against next-day actuals.
+- **ML & Datasets:**
+  - Incorporate daily mandi arrival tonnage (`Arrivals`) into `PriceEngine v2` to capture harvest-peak supply gluts.
+  - Expand multilingual Indian farmer-trader negotiation transcripts for QLoRA v2.
 
 ---
 
@@ -331,6 +311,6 @@ Contributions are open and welcome across backend ML, NLP fine-tuning, frontend 
 This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
 
 Third-party model and dataset attributions:
-- **Agmarknet Market Data:** Derived from `Devapriyaraja/mandi-india-daily-prices-2001-2026` (original source: Agmarknet, Ministry of Agriculture and Farmers Welfare, Government of India, under the Government Open Data License - India).
+- **Agmarknet Market Data:** Derived from `Devapriyaraja/mandi-india-daily-prices-2001-2026` and live `data.gov.in` Agmarknet feeds (original source: Agmarknet, Ministry of Agriculture and Farmers Welfare, Government of India, under the Government Open Data License - India).
 - **Negotiation Fine-Tuning Base Model:** `Qwen2.5-1.5B-Instruct` by Alibaba Cloud, licensed under the Apache License 2.0.
 - **Negotiation Dialogue Corpus:** Derived from `StackOverflowed512/indian-farmer-negotiation-data`.
