@@ -8,9 +8,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: nightly-mandi-refresh
+  cancel-in-progress: false
+
 jobs:
   refresh-bundle:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -25,7 +30,8 @@ jobs:
         env:
           DATA_GOV_API_KEY: ${{ secrets.DATA_GOV_API_KEY }}
         run: |
-          if [ -z "$DATA_GOV_API_KEY" ]; then
+          set -euo pipefail
+          if [ -z "${DATA_GOV_API_KEY}" ]; then
             echo "DATA_GOV_API_KEY secret not configured; skipping nightly refresh."
             exit 0
           fi
@@ -34,6 +40,7 @@ jobs:
 
       - name: Commit updated price_bundle.joblib
         run: |
+          set -euo pipefail
           if git diff --quiet backend/app/artifacts/price_bundle.joblib; then
             echo "No bundle changes."
             exit 0
