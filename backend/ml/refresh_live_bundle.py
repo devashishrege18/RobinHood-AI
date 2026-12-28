@@ -59,6 +59,13 @@ DEFAULT_MAX_RETRIES = 4
 DEFAULT_BACKOFF_BASE = 2.0
 DEFAULT_BACKOFF_MAX = 30.0
 RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+DEFAULT_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/json",
+}
 
 logger = logging.getLogger("refresh_live_bundle")
 
@@ -169,7 +176,7 @@ def _request_page_with_retry(
 
     for attempt in range(max_retries + 1):
         try:
-            resp = session.get(url, params=params, timeout=timeout)
+            resp = session.get(url, params=params, headers=DEFAULT_HEADERS, timeout=timeout)
         except (
             requests.exceptions.ReadTimeout,
             requests.exceptions.ConnectTimeout,
@@ -283,6 +290,8 @@ def fetch_all_records(
 
     own_session = session is None
     http = session or requests.Session()
+    if own_session:
+        http.headers.update(DEFAULT_HEADERS)
     valid_rows: list[dict[str, str]] = []
     stats = FetchStats()
     offset = 0

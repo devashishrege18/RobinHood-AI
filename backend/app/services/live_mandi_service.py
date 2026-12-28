@@ -50,8 +50,15 @@ class LiveMandiService:
         if state and state != "All India":
             params["filters[state]"] = state
 
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+            ),
+            "Accept": "application/json",
+        }
         try:
-            with httpx.Client(timeout=8.0) as client:
+            with httpx.Client(timeout=8.0, headers=headers) as client:
                 resp = client.get(url, params=params)
                 resp.raise_for_status()
                 records = resp.json().get("records", [])

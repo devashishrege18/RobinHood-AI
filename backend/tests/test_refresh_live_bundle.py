@@ -103,6 +103,8 @@ class TestRefreshLiveBundle(unittest.TestCase):
         self.assertEqual(session.get.call_count, 1)
         _, kwargs = session.get.call_args
         self.assertEqual(kwargs["timeout"], (7.5, 45.0))
+        self.assertEqual(kwargs["headers"]["Accept"], "application/json")
+        self.assertIn("Mozilla/5.0", kwargs["headers"]["User-Agent"])
         self.assertEqual(kwargs["params"]["limit"], 50)
         self.assertEqual(kwargs["params"]["offset"], 0)
         rows = self._read_csv_rows()
