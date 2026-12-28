@@ -38,15 +38,24 @@ jobs:
           python -c "from backend.ml.fetch_datasets import download_file, FILES; download_file(*FILES[1])"
           python backend/ml/refresh_live_bundle.py
 
-      - name: Commit updated price_bundle.joblib
+      - name: Upload price_bundle.joblib to rolling GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if git diff --quiet backend/app/artifacts/price_bundle.joblib; then
-            echo "No bundle changes."
-            exit 0
+          TAG="latest-price-bundle"
+          ASSET="backend/app/artifacts/price_bundle.joblib"
+          if [ ! -s "$ASSET" ]; then
+            echo "Refreshed bundle missing or empty at $ASSET"
+            exit 1
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add backend/app/artifacts/price_bundle.joblib
-          git commit -m "chore(ml): nightly Agmarknet price bundle refresh"
-          git push
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" "$ASSET" \
+              --title "Latest PriceEngine v2 Bundle" \
+              --notes "Automatically updated daily from Agmarknet / data.gov.in via GitHub Actions. No commits are added to main." \
+              --latest=false
+          else
+            gh release upload "$TAG" "$ASSET" --clobber
+            gh release edit "$TAG" \
+              --notes "Last refreshed: $(date -u '+%Y-%m-%d %H:%M UTC') from Agmarknet / data.gov.in. No commits are added to main."
+          fi

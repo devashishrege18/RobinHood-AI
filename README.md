@@ -225,7 +225,7 @@ python backend/ml/refresh_live_bundle.py
 python backend/ml/build_negotiation_sft_dataset.py
 ```
 
-For automated nightly refreshes, `.github/workflows/refresh-mandi.yml` runs daily at `02:30 UTC` (`08:00 IST`) when the `DATA_GOV_API_KEY` repository secret is set.
+For automated nightly refreshes, `.github/workflows/refresh-mandi.yml` runs daily at `02:30 UTC` (`08:00 IST`) when the `DATA_GOV_API_KEY` repository secret is set. It rebuilds and validates `price_bundle.joblib`, then overwrites the rolling GitHub Release asset (`latest-price-bundle` -> `price_bundle.joblib`) so no daily binary commits are added to `main`. The FastAPI backend downloads that release asset on startup and refreshes it in the background every 24 hours without redeploying.
 
 </details>
 
@@ -252,6 +252,9 @@ CUSTOM_LLM_API_KEY=none
 CUSTOM_LLM_MODEL=robinhood-negotiator
 ENABLE_MARKET_MODEL=true
 DATA_GOV_API_KEY=<your-data-gov-in-api-key>
+# Optional (defaults to this repository's rolling latest-price-bundle release asset)
+PRICE_BUNDLE_URL=https://github.com/devashishrege18/RobinHood-AI/releases/download/latest-price-bundle/price_bundle.joblib
+PRICE_BUNDLE_REFRESH_HOURS=24
 ```
 
 To run Render with zero external LLM servers at $0/month, set `LLM_PROVIDER=local_only` to serve strictly from `PriceEngine v2` (`price_bundle.joblib`), `data.gov.in` live quotes, and the deterministic negotiation engine.

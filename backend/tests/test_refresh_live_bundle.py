@@ -418,6 +418,71 @@ class TestRefreshLiveBundle(unittest.TestCase):
             )
         self.assertFalse(self.csv_path.exists())
 
+    def test_14_release_asset_sync_swaps_newer_and_rejects_older_corrupt_or_404(self) -> None:
+        import asyncio
+        from app.services.market_price_service import MarketPriceService
+
+        initial_bundle = _valid_bundle_dict(data_through="2026-12-27", built_rows=100)
+        joblib.dump(initial_bundle, self.bundle_path)
+        svc = MarketPriceService(bundle_path=self.bundle_path)
+        self.assertEqual(svc.engine.meta["data_through"], "2026-12-27")
+
+        def _make_async_client(status_code: int, payload_bytes: bytes):
+            mock_resp = MagicMock()
+            mock_resp.status_code = status_code
+            mock_resp.raise_for_status = MagicMock()
+            if status_code >= 400 and status_code != 404:
+                mock_resp.raise_for_status.side_effect = RuntimeError(f"HTTP {status_code}")
+
+            async def _aiter_bytes(chunk_size=65536):
+                if payload_bytes:
+                    yield payload_bytes
+
+            mock_resp.aiter_bytes = _aiter_bytes
+            stream_cm = MagicMock()
+            stream_cm.__aenter__ = lambda _self: asyncio.sleep(0, result=mock_resp)
+            stream_cm.__aexit__ = lambda _self, *a: asyncio.sleep(0, result=False)
+
+            mock_client = MagicMock()
+            mock_client.stream.return_value = stream_cm
+            client_cm = MagicMock()
+            client_cm.__aenter__ = lambda _self: asyncio.sleep(0, result=mock_client)
+            client_cm.__aexit__ = lambda _self, *a: asyncio.sleep(0, result=False)
+            return client_cm
+
+        def _dump_bytes(obj) -> bytes:
+            p = self.tmp_dir / "_src.joblib"
+            joblib.dump(obj, p)
+            return p.read_bytes()
+
+        # 1. 404 keeps current bundle
+        with patch("app.services.market_price_service.httpx.AsyncClient", return_value=_make_async_client(404, b"")):
+            updated = asyncio.run(svc.refresh_from_url("https://example.invalid/price_bundle.joblib"))
+        self.assertFalse(updated)
+        self.assertEqual(svc.engine.meta["data_through"], "2026-12-27")
+
+        # 2. Corrupt bytes rejected cleanly
+        with patch("app.services.market_price_service.httpx.AsyncClient", return_value=_make_async_client(200, b"not-a-joblib")):
+            updated = asyncio.run(svc.refresh_from_url("https://example.invalid/price_bundle.joblib"))
+        self.assertFalse(updated)
+        self.assertEqual(svc.engine.meta["data_through"], "2026-12-27")
+
+        # 3. Older remote bundle ignored
+        older = _dump_bytes(_valid_bundle_dict(data_through="2026-12-20", built_rows=90))
+        with patch("app.services.market_price_service.httpx.AsyncClient", return_value=_make_async_client(200, older)):
+            updated = asyncio.run(svc.refresh_from_url("https://example.invalid/price_bundle.joblib"))
+        self.assertFalse(updated)
+        self.assertEqual(svc.engine.meta["data_through"], "2026-12-27")
+
+        # 4. Newer valid bundle atomically replaces disk & reloads in-memory engine
+        newer = _dump_bytes(_valid_bundle_dict(data_through="2026-12-28", built_rows=150))
+        with patch("app.services.market_price_service.httpx.AsyncClient", return_value=_make_async_client(200, newer)):
+            updated = asyncio.run(svc.refresh_from_url("https://example.invalid/price_bundle.joblib"))
+        self.assertTrue(updated)
+        self.assertEqual(svc.engine.meta["data_through"], "2026-12-28")
+        self.assertEqual(joblib.load(self.bundle_path)["meta"]["built_rows"], 150)
+        self.assertEqual(list(self.tmp_dir.glob("*.dl.joblib")), [])
+
 
 if __name__ == "__main__":
     logging.disable(logging.CRITICAL)

@@ -14,9 +14,13 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import math
+import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
+
+import httpx
 
 from app.config import settings
 from app.models.schemas import (
@@ -575,6 +579,78 @@ class MarketPriceService:
     @property
     def is_ready(self) -> bool:
         return self.engine is not None
+
+    async def refresh_from_url(self, url: str, timeout: float = 30.0) -> bool:
+        """
+        Download and atomically swap a newer validated price_bundle.joblib from a
+        rolling GitHub Release asset URL. Retains the current bundle on any failure.
+        """
+        target_url = (url or "").strip()
+        if not target_url:
+            return False
+
+        self.bundle_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_fd, tmp_name = tempfile.mkstemp(
+            dir=self.bundle_path.parent,
+            prefix=f".{self.bundle_path.stem}.",
+            suffix=".dl.joblib",
+        )
+        os.close(tmp_fd)
+        tmp_path = Path(tmp_name)
+
+        try:
+            async with httpx.AsyncClient(follow_redirects=True, timeout=timeout) as client:
+                async with client.stream("GET", target_url) as resp:
+                    if resp.status_code == 404:
+                        logger.info("No rolling price bundle release found yet; keeping local bundle.")
+                        return False
+                    resp.raise_for_status()
+                    with open(tmp_path, "wb") as f:
+                        async for chunk in resp.aiter_bytes(chunk_size=1024 * 64):
+                            if chunk:
+                                f.write(chunk)
+
+            if tmp_path.stat().st_size <= 0:
+                logger.warning("Downloaded price bundle is empty; keeping local bundle.")
+                return False
+
+            candidate = RuntimePriceEngine.load(tmp_path)
+            cand_meta = candidate.meta or {}
+            cand_through = str(cand_meta.get("data_through", "")).strip()
+            cand_rows = cand_meta.get("built_rows")
+            if not candidate.stores or not candidate.names.get("Commodity") or not cand_through:
+                logger.warning("Downloaded price bundle failed validation; keeping local bundle.")
+                return False
+
+            if self.engine is not None:
+                cur_meta = self.engine.meta or {}
+                cur_through = str(cur_meta.get("data_through", "")).strip()
+                cur_rows = cur_meta.get("built_rows")
+                if cand_through < cur_through:
+                    logger.info(
+                        "Remote bundle (%s) is older than local (%s); keeping local bundle.",
+                        cand_through,
+                        cur_through,
+                    )
+                    return False
+                if cand_through == cur_through and cand_rows == cur_rows:
+                    logger.info("Remote bundle matches local (%s, %s rows); no reload needed.", cand_through, cand_rows)
+                    return False
+
+            os.replace(tmp_path, self.bundle_path)
+            self._load()
+            logger.info(
+                "Synced newer price bundle from release (data_through=%s, built_rows=%s)",
+                cand_through,
+                cand_rows,
+            )
+            return True
+        except Exception as exc:
+            logger.warning("Failed to refresh price bundle from %s (%r); keeping local bundle.", target_url, exc)
+            return False
+        finally:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
 
     def get_metadata(self) -> dict[str, Any]:
         if not self.engine:
