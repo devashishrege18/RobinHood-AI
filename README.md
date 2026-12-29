@@ -164,7 +164,7 @@ sequenceDiagram
 
     GHA->>RLB: Download parquet + start refresh (concurrency guarded)
     RLB->>DG: Reusable Session + Browser UA + Split Timeout (10s, 60s)
-    Note over RLB,DG: Retries ReadTimeout, 429 & 5xx up to 4x with backoff; aborts fast on 401/403
+    Note over RLB,DG: Retries ReadTimeout, 429 and 5xx up to 4x with backoff - aborts fast on 401 or 403
     DG-->>RLB: Paginated JSON records (up to 10,000)
     RLB->>RLB: Observation-key dedup & price corrections -> os.replace() CSV
     RLB->>RLB: Rebuild temp bundle -> Validate joblib schema -> os.replace()
