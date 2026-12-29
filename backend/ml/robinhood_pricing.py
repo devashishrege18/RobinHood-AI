@@ -248,22 +248,54 @@ class PriceEngine:
                 "Commodity": rows["Commodity"].to_numpy()[ok],
                 "ares": np.abs(np.log(y / r["anchor"].to_numpy()[ok]))}))
         C = pd.concat(parts, ignore_index=True)
-        base = {(t, int(a)): float(g["ares"].quantile(level))
-                for (t, a), g in C.groupby(["tier", "ageb"]) if len(g) >= min_n}
-        base_tier = {t: float(g["ares"].quantile(level)) for t, g in C.groupby("tier") if len(g) >= min_n}
-        base_global = float(C["ares"].quantile(level))
+        if len(C) == 0:
+            self.band = {
+                "base": {},
+                "base_tier": {},
+                "base_global": 0.18,
+                "scale": {},
+                "c": 1.0,
+                "min_hw": min_hw,
+                "level": level,
+                "n_cal": 0,
+            }
+            return self.band
+
+        base = {
+            (t, int(a)): float(g["ares"].quantile(level))
+            for (t, a), g in C.groupby(["tier", "ageb"])
+            if len(g) >= min_n and np.isfinite(g["ares"].quantile(level))
+        }
+        base_tier = {
+            t: float(g["ares"].quantile(level))
+            for t, g in C.groupby("tier")
+            if len(g) >= min_n and np.isfinite(g["ares"].quantile(level))
+        }
+        raw_global = float(C["ares"].quantile(level))
+        base_global = raw_global if np.isfinite(raw_global) else 0.18
         C["b"] = [base.get((t, int(a)), base_tier.get(t, base_global)) for t, a in zip(C["tier"], C["ageb"])]
-        C["ratio"] = C["ares"] / C["b"]
-        ref = C["ratio"].quantile(level)
+        C["ratio"] = C["ares"] / np.maximum(C["b"], 1e-6)
+        raw_ref = float(C["ratio"].quantile(level))
+        ref = raw_ref if (np.isfinite(raw_ref) and raw_ref > 0) else 1.0
         scale = {}
         for c, g in C.groupby("Commodity"):
-            s = g["ratio"].quantile(level) / ref if ref > 0 else 1.0
+            q_val = float(g["ratio"].quantile(level))
+            s = (q_val / ref) if (ref > 0 and np.isfinite(q_val)) else 1.0
             s = float(np.clip(s, 0.25, 4.0))
             scale[c] = (len(g) * s + 100 * 1.0) / (len(g) + 100)
         C["scaled"] = C["ratio"] / C["Commodity"].map(scale).fillna(1.0)
-        cmult = float(C["scaled"].quantile(level))
-        self.band = {"base": base, "base_tier": base_tier, "base_global": base_global,
-                     "scale": scale, "c": cmult, "min_hw": min_hw, "level": level}
+        raw_cmult = float(C["scaled"].quantile(level))
+        cmult = raw_cmult if (np.isfinite(raw_cmult) and raw_cmult > 0) else 1.0
+        self.band = {
+            "base": base,
+            "base_tier": base_tier,
+            "base_global": base_global,
+            "scale": scale,
+            "c": cmult,
+            "min_hw": min_hw,
+            "level": level,
+            "n_cal": int(len(C)),
+        }
         return self.band
 
     def halfwidth(self, tier, ageb, commodity):
@@ -517,7 +549,22 @@ def cmd_build(args):
         cal = df[(df["Date"] <= dense_end) & (df["Date"] >= dense_end - pd.Timedelta(days=args.val_days))]
     if len(cal) > args.cal_sample:
         cal = cal.sample(args.cal_sample, random_state=args.seed)
-    eng.calibrate(cal.reset_index(drop=True), hs=(1, 7, 14))
+    band = eng.calibrate(cal.reset_index(drop=True), hs=(1, 7, 14))
+    # If recent live spike sits after an archive gap (> stale_window), fall back to latest dense archive window
+    if band.get("n_cal", 0) < 500:
+        day_counts = df.groupby("Date").size().sort_index()
+        dense_dates = day_counts[day_counts >= 200].index
+        dates_arr = df["Date"].to_numpy()
+        for cand_end in reversed(dense_dates):
+            win_lo = (cand_end - pd.Timedelta(days=args.val_days)).to_datetime64()
+            win_hi = cand_end.to_datetime64()
+            prior_count = int(((dates_arr >= win_lo) & (dates_arr < win_hi)).sum())
+            if prior_count >= 1000:
+                cal_fallback = df[(df["Date"] <= cand_end) & (df["Date"] >= cand_end - pd.Timedelta(days=args.val_days))]
+                if len(cal_fallback) > args.cal_sample:
+                    cal_fallback = cal_fallback.sample(args.cal_sample, random_state=args.seed)
+                eng.calibrate(cal_fallback.reset_index(drop=True), hs=(1, 7, 14))
+                break
     eng.build_stores(min_day=int(to_day([(through - pd.Timedelta(days=args.keep_days)).to_datetime64()])[0]))
     districts_by_state = (
         df.groupby("State")["District"].unique().apply(lambda x: sorted(x.tolist())).to_dict()

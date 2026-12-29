@@ -68,8 +68,16 @@ class RuntimePriceEngine:
 
     def halfwidth(self, tier: str, ageb: int, commodity: str) -> float:
         b = self.band
-        base = b["base"].get((tier, int(ageb)), b["base_tier"].get(tier, b["base_global"]))
-        return float(max(base * b["scale"].get(commodity, 1.0) * b["c"], b["min_hw"]))
+        raw_global = float(b.get("base_global", 0.18))
+        base_global = raw_global if np.isfinite(raw_global) and raw_global > 0 else 0.18
+        raw_base = b.get("base", {}).get((tier, int(ageb)), b.get("base_tier", {}).get(tier, base_global))
+        base = float(raw_base) if np.isfinite(raw_base) and float(raw_base) > 0 else base_global
+        raw_scale = b.get("scale", {}).get(commodity, 1.0)
+        scale = float(raw_scale) if np.isfinite(raw_scale) and float(raw_scale) > 0 else 1.0
+        raw_c = float(b.get("c", 1.0))
+        cmult = raw_c if np.isfinite(raw_c) and raw_c > 0 else 1.0
+        min_hw = float(b.get("min_hw", 0.03))
+        return float(max(base * scale * cmult, min_hw))
 
     def _resolve(self, col: str, value: str | None) -> str | None:
         if value is None or str(value).strip() == "":

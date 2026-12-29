@@ -285,14 +285,41 @@ class TestNegotiationConsistency(unittest.TestCase):
                 procurement_verified=False,
                 quality_faq_verified=False,
             )
-        self.assertEqual(strict["floor_type"], "configured_seller_policy_msp")
-        self.assertEqual(strict["procurement_status"], "seasonal_unverified")
-        self.assertGreaterEqual(strict["counter_offer"], 2585.0)
-        self.assertTrue(strict["market_below_floor"])
-        # Market band stays undistorted below MSP instead of getting silently shifted
-        self.assertLessEqual(strict["fair_low"], strict["market_price"])
-        self.assertLess(strict["fair_high"], strict["msp_reference"])
-        self.assertEqual(validate_price_hierarchy(strict), [])
+            self.assertEqual(strict["floor_type"], "configured_seller_policy_msp")
+            self.assertEqual(strict["procurement_status"], "seasonal_unverified")
+            self.assertGreaterEqual(strict["counter_offer"], 2585.0)
+            self.assertEqual(validate_price_hierarchy(strict), [])
+
+            # When local market range sits strictly below MSP, fair_low/fair_high stay undistorted
+            low_quote = {
+                "ok": True,
+                "commodity": "Wheat",
+                "state": "Madhya Pradesh",
+                "district": "Narsinghpur",
+                "fair_price": 2000.0,
+                "p25_price": 1920.0,
+                "p75_price": 2080.0,
+                "range_low": 1850.0,
+                "range_high": 2150.0,
+                "trend": "stable",
+                "trend_pct": 0.0,
+                "n_obs": 10,
+                "tier": "mandi",
+                "anchor_age_days": 1,
+                "confidence": "high",
+                "source": "L1:fresh",
+            }
+            with patch.object(market_price_service.engine, "quote", return_value=low_quote):
+                strict_below = market_price_service.predict_fair_price(
+                    commodity="Wheat",
+                    state="Madhya Pradesh",
+                    district="Narsinghpur",
+                    month=4,
+                )
+        self.assertTrue(strict_below["market_below_floor"])
+        self.assertLessEqual(strict_below["fair_low"], strict_below["market_price"])
+        self.assertLess(strict_below["fair_high"], strict_below["msp_reference"])
+        self.assertEqual(validate_price_hierarchy(strict_below), [])
 
     def test_adversarial_multilingual_units_confidence_and_bypasses(self) -> None:
         # 1. Devanagari input + Devanagari digits + Hindi unit

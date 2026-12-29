@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 230" width="960" height="230" role="img" aria-label="PriceEngine v2 Out-of-Time Benchmarks">
+  <defs>
+    <linearGradient id="panel" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#0a241a"/>
+    </linearGradient>
+    <linearGradient id="barGreen" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#16a34a"/>
+      <stop offset="100%" stop-color="#4ade80"/>
+    </linearGradient>
+    <linearGradient id="barBlue" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <style>
+      .ttl { font: 700 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #4ade80; letter-spacing: 1px; }
+      .lbl { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #e2e8f0; }
+      .val { font: 700 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #ffffff; }
+      .note { font: 500 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #94a3b8; }
+      .track { fill: #1e293b; }
+    </style>
+  </defs>
+
+  <rect width="960" height="230" rx="14" fill="url(#panel)"/>
+  <text x="26" y="30" class="ttl">LEAKAGE-FREE OUT-OF-TIME BENCHMARKS (TEST WINDOW: 2026-03-01 TO 2026-04-21)</text>
+
+  <!-- Row 1: h=1 MedAcc -->
+  <text x="26" y="64" class="lbl">Median Accuracy (h=1d, n=59,986)</text>
+  <rect x="280" y="51" width="560" height="16" rx="8" class="track"/>
+  <rect x="280" y="51" width="544.9" height="16" rx="8" fill="url(#barGreen)">
+    <animate attributeName="width" from="0" to="544.9" dur="1.1s" fill="freeze"/>
+  </rect>
+  <text x="852" y="64" class="val">97.30%</text>
+
+  <!-- Row 2: h=1 R2 -->
+  <text x="26" y="96" class="lbl">Explained Variance R^2 (h=1d)</text>
+  <rect x="280" y="83" width="560" height="16" rx="8" class="track"/>
+  <rect x="280" y="83" width="532.0" height="16" rx="8" fill="url(#barGreen)">
+    <animate attributeName="width" from="0" to="532.0" dur="1.2s" fill="freeze"/>
+  </rect>
+  <text x="852" y="96" class="val">0.950</text>
+
+  <!-- Row 3: h=7 MedAcc -->
+  <text x="26" y="128" class="lbl">Median Accuracy (h=7d, n=59,976)</text>
+  <rect x="280" y="115" width="560" height="16" rx="8" class="track"/>
+  <rect x="280" y="115" width="525.0" height="16" rx="8" fill="url(#barBlue)">
+    <animate attributeName="width" from="0" to="525.0" dur="1.3s" fill="freeze"/>
+  </rect>
+  <text x="852" y="128" class="val">93.75%</text>
+
+  <!-- Row 4: Within +/-20% -->
+  <text x="26" y="160" class="lbl">Within +/-20% Actual Price (h=1d)</text>
+  <rect x="280" y="147" width="560" height="16" rx="8" class="track"/>
+  <rect x="280" y="147" width="485.2" height="16" rx="8" fill="url(#barGreen)">
+    <animate attributeName="width" from="0" to="485.2" dur="1.4s" fill="freeze"/>
+  </rect>
+  <text x="852" y="160" class="val">86.65%</text>
+
+  <!-- Row 5: 80% Conformal Coverage -->
+  <text x="26" y="192" class="lbl">80% Band Empirical Coverage (h=1d)</text>
+  <rect x="280" y="179" width="560" height="16" rx="8" class="track"/>
+  <rect x="280" y="179" width="449.1" height="16" rx="8" fill="url(#barBlue)">
+    <animate attributeName="width" from="0" to="449.1" dur="1.5s" fill="freeze"/>
+  </rect>
+  <text x="852" y="192" class="val">80.2%</text>
+
+  <text x="26" y="216" class="note">Baseline before PriceEngine v2: negative R^2 (&lt; 0) under strict out-of-time evaluation due to raw mandi typos and drift.</text>
+</svg>

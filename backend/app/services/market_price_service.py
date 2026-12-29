@@ -618,7 +618,18 @@ class MarketPriceService:
             cand_meta = candidate.meta or {}
             cand_through = str(cand_meta.get("data_through", "")).strip()
             cand_rows = cand_meta.get("built_rows")
-            if not candidate.stores or not candidate.names.get("Commodity") or not cand_through:
+            cand_band = candidate.band or {}
+            cand_bg = cand_band.get("base_global")
+            cand_c = cand_band.get("c")
+            if (
+                not candidate.stores
+                or not candidate.names.get("Commodity")
+                or not cand_through
+                or not isinstance(cand_bg, (int, float))
+                or not math.isfinite(float(cand_bg))
+                or not isinstance(cand_c, (int, float))
+                or not math.isfinite(float(cand_c))
+            ):
                 logger.warning("Downloaded price bundle failed validation; keeping local bundle.")
                 return False
 

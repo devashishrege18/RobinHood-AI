@@ -325,6 +325,19 @@ class TestRefreshLiveBundle(unittest.TestCase):
         self.assertEqual(self.bundle_path.read_bytes(), original_bytes)
         self.assertEqual(list(self.tmp_dir.glob("*.tmp.joblib")), [])
 
+        # Case C: subprocess writes non-finite NaN conformal band (archive gap bug regression)
+        def nan_band_runner(cmd, check=True):
+            out_path = Path(cmd[cmd.index("--out") + 1])
+            bad = _valid_bundle_dict(data_through="2026-12-28", built_rows=100)
+            bad["band"]["base_global"] = float("nan")
+            bad["band"]["c"] = float("nan")
+            joblib.dump(bad, out_path)
+
+        with self.assertRaises(RuntimeError):
+            rlb.rebuild_bundle_atomically(["dummy.parquet"], bundle_out=self.bundle_path, runner=nan_band_runner)
+        self.assertEqual(self.bundle_path.read_bytes(), original_bytes)
+        self.assertEqual(list(self.tmp_dir.glob("*.tmp.joblib")), [])
+
     def test_11_successful_atomic_replacement_preserves_robinhood_cli_flags(self) -> None:
         prev_bundle = _valid_bundle_dict(data_through="2026-12-27", built_rows=100)
         joblib.dump(prev_bundle, self.bundle_path)

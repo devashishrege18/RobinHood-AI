@@ -503,6 +503,13 @@ def validate_bundle(bundle_path: Path) -> dict[str, Any]:
     meta = bundle.get("meta")
     if not isinstance(meta, dict) or not meta.get("data_through"):
         raise RuntimeError("Built bundle 'meta.data_through' is missing")
+    band = bundle.get("band")
+    if not isinstance(band, dict):
+        raise RuntimeError("Built bundle 'band' is missing or invalid")
+    for key in ("base_global", "c"):
+        val = band.get(key)
+        if not isinstance(val, (int, float)) or not math.isfinite(float(val)) or float(val) <= 0:
+            raise RuntimeError(f"Built bundle 'band.{key}' is non-finite or invalid: {val!r}")
     return meta
 
 

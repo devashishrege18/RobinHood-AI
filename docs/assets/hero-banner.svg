@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 270" width="960" height="270" role="img" aria-label="Robin-Hood AI Animated Hero Banner">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#051b11"/>
+      <stop offset="55%" stop-color="#0b2e1e"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22c55e"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#22c55e" stroke-opacity="0.08" stroke-width="1"/>
+    </pattern>
+    <style>
+      .title { font: 800 34px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #f8fafc; letter-spacing: -0.5px; }
+      .sub { font: 500 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #cbd5e1; }
+      .tag { font: 700 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #4ade80; letter-spacing: 1.4px; }
+      .kpi-val { font: 800 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #ffffff; }
+      .kpi-lbl { font: 600 10px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #94a3b8; letter-spacing: 0.8px; }
+      .prompt-txt { font: 600 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #ecfdf5; }
+      .prompt-1 { animation: cycle1 12s infinite; }
+      .prompt-2 { animation: cycle2 12s infinite; }
+      .prompt-3 { animation: cycle3 12s infinite; }
+      .pulse-dot { animation: pulse 2s ease-in-out infinite; transform-origin: 42px 38px; }
+      .scanline { animation: sweep 5s linear infinite; }
+      @keyframes pulse {
+        0%, 100% { opacity: 1; transform: scale(1); }
+        50% { opacity: 0.4; transform: scale(1.45); }
+      }
+      @keyframes sweep {
+        0% { transform: translateX(-180px); opacity: 0; }
+        15% { opacity: 0.5; }
+        85% { opacity: 0.5; }
+        100% { transform: translateX(960px); opacity: 0; }
+      }
+      @keyframes cycle1 {
+        0%, 28% { opacity: 1; }
+        33%, 95% { opacity: 0; }
+        100% { opacity: 1; }
+      }
+      @keyframes cycle2 {
+        0%, 30% { opacity: 0; }
+        35%, 61% { opacity: 1; }
+        66%, 100% { opacity: 0; }
+      }
+      @keyframes cycle3 {
+        0%, 63% { opacity: 0; }
+        68%, 94% { opacity: 1; }
+        99%, 100% { opacity: 0; }
+      }
+    </style>
+  </defs>
+
+  <rect width="960" height="270" rx="16" fill="url(#bg)"/>
+  <rect width="960" height="270" rx="16" fill="url(#grid)"/>
+  <rect x="0" y="0" width="960" height="3" rx="1.5" fill="url(#accent)"/>
+  <rect class="scanline" x="0" y="0" width="160" height="270" fill="url(#accent)" fill-opacity="0.04"/>
+
+  <!-- Live status badge -->
+  <rect x="28" y="26" width="338" height="24" rx="12" fill="#0f291e" stroke="#22c55e" stroke-opacity="0.45"/>
+  <circle cx="42" cy="38" r="4" fill="#22c55e" class="pulse-dot"/>
+  <text x="56" y="42" class="tag">OPEN AGRI INTELLIGENCE · ZERO PROPRIETARY LLM API</text>
+
+  <!-- Brand title -->
+  <text x="28" y="96" class="title">Robin-Hood AI</text>
+  <text x="28" y="122" class="sub">Real Agmarknet Benchmarks + Live data.gov.in + Fine-Tuned Qwen2.5-1.5B + MSP &amp; Post-LLM Guards</text>
+
+  <!-- Animated cycling multilingual prompt box -->
+  <rect x="28" y="142" width="904" height="42" rx="10" fill="#091f17" stroke="#22c55e" stroke-opacity="0.35"/>
+  <text x="44" y="167" class="tag" fill="#38bdf8">QUERY &gt;</text>
+  <text x="116" y="167" class="prompt-txt prompt-1">Selling Wheat in Narsinghpur, MP at Rs 2,200/qtl (15d credit) -&gt; Counter Rs 2,354.62/qtl</text>
+  <text x="116" y="167" class="prompt-txt prompt-2">Dhan 2300/qtl Andhra Pradesh -&gt; Mandi + Official MSP Reference + EN/HI/Hinglish Scripts</text>
+  <text x="116" y="167" class="prompt-txt prompt-3">Tomato Nashik MH at Rs 14/kg (Non-MSP) -&gt; Counter Rs 18.54/kg · Settlement Rs 18.18/kg</text>
+
+  <!-- KPI strip -->
+  <g transform="translate(28, 200)">
+    <rect x="0" y="0" width="214" height="50" rx="8" fill="#0b1f18" stroke="#1e293b"/>
+    <text x="14" y="22" class="kpi-val">97.30% MedAcc</text>
+    <text x="14" y="39" class="kpi-lbl">OUT-OF-TIME H=1D · R^2 = 0.950</text>
+
+    <rect x="230" y="0" width="214" height="50" rx="8" fill="#0b1f18" stroke="#1e293b"/>
+    <text x="244" y="22" class="kpi-val">332 Crops · 31 States</text>
+    <text x="244" y="39" class="kpi-lbl">1.16M CLEANED AGMARKNET ROWS</text>
+
+    <rect x="460" y="0" width="214" height="50" rx="8" fill="#0b1f18" stroke="#1e293b"/>
+    <text x="474" y="22" class="kpi-val">&lt; 1 ms Pricing</text>
+    <text x="474" y="39" class="kpi-lbl">PURE NUMPY RUNTIME (ZERO SKLEARN)</text>
+
+    <rect x="690" y="0" width="214" height="50" rx="8" fill="#0b1f18" stroke="#1e293b"/>
+    <text x="704" y="22" class="kpi-val">Zero-Commit Sync</text>
+    <text x="704" y="39" class="kpi-lbl">NIGHTLY GITHUB RELEASE + RENDER RELOAD</text>
+  </g>
+</svg>
